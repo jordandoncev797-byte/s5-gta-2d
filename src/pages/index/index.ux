@@ -1,37 +1,14 @@
 <template>
   <stack class="watch-root">
-    <!-- Game & Map Canvas: 233x233 physical buffer (~217 KB, 4x less RAM than 466x466),
-         centred in a full-screen 466x466 host and upscaled 2x with transform: scale(2).
-         The engine keeps 466x466 logical coordinates and draws with ctx.scale(0.5).
-         Touches are handled on both the host (full screen) and the canvas, de-duplicated in JS. -->
-    <div
-      id="canvasHost"
-      class="canvas-host"
+    <!-- Plain full-screen 466x466 canvas, CSS-sized only (no width/height attributes, no transform,
+         no if-wrapper, no extra container): the simplest form Vela can give a 2D context to. -->
+    <canvas
+      id="gameCanvas"
+      class="game-canvas"
       @touchstart="handleTouchStart"
       @touchmove="handleTouchMove"
       @touchend="handleTouchEnd"
       @touchcancel="handleTouchEnd"
-    >
-      <canvas
-        id="gameCanvas"
-        class="game-canvas"
-        width="233"
-        height="233"
-        if="{{ canvasMounted }}"
-        @touchstart="handleTouchStart"
-        @touchmove="handleTouchMove"
-        @touchend="handleTouchEnd"
-        @touchcancel="handleTouchEnd"
-      ></canvas>
-    </div>
-
-    <!-- Diagnostic-only 100x100 probe canvas (mounted only if the 233x233 canvas fails) -->
-    <canvas
-      id="probeCanvas"
-      class="probe-canvas"
-      width="100"
-      height="100"
-      if="{{ probeMounted }}"
     ></canvas>
 
     <!-- Full-Screen Map Controls Overlay (Game Loop Paused) -->
@@ -97,6 +74,7 @@
     <div class="error-panel" if="{{ hasError }}">
       <text class="error-title">VELA ENGINE ERROR</text>
       <text class="error-msg">{{ errorMessage }}</text>
+      <text class="diag-line" for="{{ diagLines }}">{{ $item }}</text>
       <div class="btn-amber" @click="onRetryInit">
         <text class="btn-dark-text">RETRY</text>
       </div>
@@ -111,23 +89,9 @@
   background-color: #12263a;
 }
 
-.canvas-host {
+.game-canvas {
   width: 466px;
   height: 466px;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-}
-
-.game-canvas {
-  width: 233px;
-  height: 233px;
-  transform: scale(2);
-}
-
-.probe-canvas {
-  width: 100px;
-  height: 100px;
 }
 
 .map-controls {
@@ -189,7 +153,14 @@
   font-size: 14px;
   color: #fecaca;
   text-align: center;
-  margin-bottom: 18px;
+  margin-bottom: 8px;
+}
+
+.diag-line {
+  font-size: 12px;
+  color: #cbd5e1;
+  text-align: center;
+  margin-bottom: 2px;
 }
 
 .panel-title {
@@ -330,17 +301,17 @@
 </style>
 
 <script>
+import device from '@system.device'
 import { createVelaGameEngine } from '../../game/engine.js'
 import { SHOP_ITEMS } from '../../game/entities.js'
 
-// Physical canvas buffer is 233x233; game logic + touch input stay in 466x466 logical space.
-const RENDER_SIZE = 233
-const RENDER_SCALE = RENDER_SIZE / 466 // 0.5
+// Keep in sync with src/manifest.json "minAPILevel" (the manifest is not readable at runtime on Vela).
+const MANIFEST_MIN_API_LEVEL = 1
+const MAX_CTX_ATTEMPTS = 10
+const DIAG_CHUNK = 44
 
 export default {
   private: {
-    canvasMounted: true,
-    probeMounted: false,
     canvasLeft: 0,
     canvasTop: 0,
     saveConfirm: '',
@@ -357,7 +328,8 @@ export default {
     isBriefingMode: false,
     isGameOverMode: false,
     hasError: false,
-    errorMessage: ''
+    errorMessage: '',
+    diagLines: []
   },
 
   _reportError(stage, err) {
@@ -392,26 +364,43 @@ export default {
     this._ctx = null
     this._timer = null
     this._initTimeout = null
-    this._initInProgress = false
     this._initAttempt = 0
-    this._remountCount = 0
-    this._lastCanvasInfo = ''
-    this._probeAttempt = 0
-    this._lastTouchType = ''
-    this._lastTouchAt = 0
     this._savedLoaded = false
     this._lastTime = 0
     this._engine = null
-    // The game engine (map, sprite caches, entity pools) is deliberately NOT built here.
-    // On the watch the 233x233 native canvas buffer must be allocated first; building the
-    // engine beforehand can exhaust the app heap and make getContext('2d') return null.
+    this._diagCanvas = undefined
+    this._lastCtxError = ''
+    this._deviceInfo = null
+    // The game engine is built only after a 2D context exists (see _onContextReady).
+    this._readDeviceInfo()
+  },
+
+  // @system.device getInfo() -> firmware APILevel (2+), model, OS version (for diagnostics only)
+  _readDeviceInfo() {
+    try {
+      if (device && typeof device.getInfo === 'function') {
+        device.getInfo({
+          success: (info) => {
+            this._deviceInfo = info || {}
+            if (this.hasError && this.diagLines.length > 0) this._refreshDiag()
+          },
+          fail: (data, code) => {
+            this._deviceInfo = { error: 'getInfo fail ' + code }
+            if (this.hasError && this.diagLines.length > 0) this._refreshDiag()
+          }
+        })
+      } else {
+        this._deviceInfo = { error: 'device.getInfo unavailable' }
+      }
+    } catch (err) {
+      this._deviceInfo = { error: 'getInfo threw ' + (err && err.message ? err.message : String(err)) }
+    }
   },
 
   _ensureEngine() {
     if (this._engine) return true
     try {
       this._engine = createVelaGameEngine({
-        renderScale: RENDER_SCALE,
         onStateChange: (snap) => {
           this._syncUi(snap)
           this._safeRender()
@@ -430,7 +419,38 @@ export default {
   },
 
   onReady() {
-    this._beginCanvasInit(false)
+    if (!this._tryAcquireContext('onReady')) this._scheduleRetry()
+  },
+
+  // Direct, unwrapped call: this.$element('gameCanvas').getContext('2d')
+  _tryAcquireContext(stage) {
+    if (this._ctx) return true
+    let canvas
+    let ctx = null
+    try {
+      canvas = this.$element('gameCanvas')
+      ctx = canvas.getContext('2d')
+    } catch (err) {
+      this._lastCtxError = stage + ' threw: ' + (err && err.message ? err.message : String(err))
+    }
+    this._diagCanvas = canvas
+    if (!ctx) return false
+    this._onContextReady(canvas, ctx)
+    return true
+  },
+
+  _scheduleRetry() {
+    if (this._initTimeout || this._ctx) return
+    this._initTimeout = setTimeout(() => {
+      this._initTimeout = null
+      this._initAttempt += 1
+      if (this._tryAcquireContext('retry' + this._initAttempt)) return
+      if (this._initAttempt < MAX_CTX_ATTEMPTS) {
+        this._scheduleRetry()
+        return
+      }
+      this._reportCanvasFailure()
+    }, 200)
   },
 
   _clearInitTimer() {
@@ -438,176 +458,110 @@ export default {
       clearTimeout(this._initTimeout)
       this._initTimeout = null
     }
-    this._initInProgress = false
   },
 
-  _beginCanvasInit(forceRestart) {
-    if (this._ctx && !forceRestart) return
-    if (this._initInProgress && !forceRestart) return
-
+  _onContextReady(canvas, ctx) {
     this._clearInitTimer()
-    this._initInProgress = true
-    this._initAttempt = 0
-    this.probeMounted = false
-    this.canvasMounted = true
+    this._ctx = ctx
+    this.hasError = false
+    this.errorMessage = ''
+    this.diagLines = []
 
-    // Give the native canvas one layout pass, then poll up to 15 attempts
-    this._initTimeout = setTimeout(() => {
-      this._pollCanvasContext()
-    }, 50)
-  },
+    if (!this._ensureEngine()) return
 
-  // Destroy and re-create the native <canvas> node (via if="{{ canvasMounted }}"), then poll again.
-  _remountCanvas() {
-    this._clearInitTimer()
-    this._initInProgress = true
-    this.probeMounted = false
-    this.canvasMounted = false
-    this._initTimeout = setTimeout(() => {
-      this.canvasMounted = true
-      this._initAttempt = 0
-      this._initTimeout = setTimeout(() => {
-        this._pollCanvasContext()
-      }, 150)
-    }, 100)
-  },
-
-  _pollCanvasContext() {
-    this._initTimeout = null
-    if (this._ctx) {
-      this._initInProgress = false
-      return
-    }
-
-    const maxAttempts = 15
-    this._initAttempt += 1
-
-    let canvas = null
-    let ctx = null
-    let lastErr = null
-
-    try {
-      canvas = this.$element('gameCanvas')
-      if (canvas && typeof canvas.getContext === 'function') {
-        ctx = canvas.getContext('2d')
-      }
-      this._lastCanvasInfo = canvas
-        ? ('getContext:' + typeof canvas.getContext)
-        : 'no element'
-    } catch (err) {
-      lastErr = err
-    }
-
-    if (ctx) {
-      this._initInProgress = false
-      this._ctx = ctx
-      this._remountCount = 0
-      this.hasError = false
-      this.errorMessage = ''
-
-      // Build the engine only now that the canvas buffer exists
-      if (!this._ensureEngine()) return
-
-      if (typeof this.$element === 'function') {
-        try {
-          // Measure the untransformed full-screen host (the scaled canvas rect is ambiguous)
-          const host = this.$element('canvasHost')
-          if (host && typeof host.getBoundingClientRect === 'function') {
-            host.getBoundingClientRect({
-              success: (rect) => {
-                if (rect) {
-                  this.canvasLeft = rect.left || 0
-                  this.canvasTop = rect.top || 0
-                }
-              }
-            })
+    if (canvas && typeof canvas.getBoundingClientRect === 'function') {
+      try {
+        canvas.getBoundingClientRect({
+          success: (rect) => {
+            if (rect) {
+              this.canvasLeft = rect.left || 0
+              this.canvasTop = rect.top || 0
+            }
           }
-        } catch (rectErr) {
-          // Non-fatal; defaults to (0, 0)
-        }
+        })
+      } catch (rectErr) {
+        // Non-fatal; defaults to (0, 0)
       }
-
-      // Immediately render Frame 1 (#12263a ocean/ground + center marker + title) before storage loads
-      this._safeRender()
-
-      // Safely load persisted save from @system.storage once
-      if (!this._savedLoaded) {
-        this._savedLoaded = true
-        this.loadSavedState()
-      }
-
-      // Start ~30 FPS loop
-      this.startLoop()
-      return
     }
 
-    if (this._initAttempt < maxAttempts) {
-      this._initTimeout = setTimeout(() => {
-        this._pollCanvasContext()
-      }, 150)
-      return
+    this._safeRender()
+
+    if (!this._savedLoaded) {
+      this._savedLoaded = true
+      this.loadSavedState()
     }
 
-    // One automatic native re-mount before giving up (recovers a surface that failed to allocate)
-    if (this._remountCount < 1) {
-      this._remountCount += 1
-      this._remountCanvas()
-      return
-    }
-
-    this._initInProgress = false
-    const info = ' [' + this._lastCanvasInfo + ', remounts:' + this._remountCount + ']'
-    if (lastErr) {
-      this._reportError('canvasInit', lastErr)
-      return
-    }
-    // 233x233 failed: free it and test a minimal 100x100 canvas to tell memory limits from API quirks
-    this._runCanvasProbe(canvas
-      ? ('canvas 233x233 getContext("2d") returned null' + info)
-      : ('gameCanvas element not found' + info))
+    this.startLoop()
   },
 
-  _runCanvasProbe(baseMsg) {
-    this._clearInitTimer()
-    this._initInProgress = true
-    this._probeAttempt = 0
-    this.canvasMounted = false
-    this.probeMounted = true
-    this._initTimeout = setTimeout(() => {
-      this._pollCanvasProbe(baseMsg)
-    }, 150)
+  _reportCanvasFailure() {
+    this.hasError = true
+    this.errorMessage = 'canvasInit: getContext("2d") returned null (' + (this._initAttempt + 1) + ' tries)'
+    this._refreshDiag()
   },
 
-  _pollCanvasProbe(baseMsg) {
-    this._initTimeout = null
-    this._probeAttempt += 1
-    let result = 'null'
+  _safeKeys(c) {
+    if (c === null || c === undefined) return 'n/a'
     try {
-      const probe = this.$element('probeCanvas')
-      if (!probe) {
-        result = 'no element'
-      } else if (typeof probe.getContext !== 'function') {
-        result = 'no getContext'
-      } else if (probe.getContext('2d')) {
-        result = 'OK'
-      }
+      const k = Object.keys(c)
+      return k.length ? k.join(',') : '(none)'
     } catch (err) {
-      result = 'threw ' + (err && err.message ? err.message : String(err))
+      return 'threw ' + (err && err.message ? err.message : String(err))
     }
+  },
 
-    if (result !== 'OK' && this._probeAttempt < 6) {
-      this._initTimeout = setTimeout(() => {
-        this._pollCanvasProbe(baseMsg)
-      }, 150)
-      return
+  _safeProtoNames(c) {
+    if (c === null || c === undefined) return 'n/a'
+    try {
+      const p = Object.getPrototypeOf(c)
+      if (!p) return '(none)'
+      const names = Object.getOwnPropertyNames(p).filter((n) => n !== 'constructor')
+      return names.length ? names.join(',') : '(none)'
+    } catch (err) {
+      return 'threw ' + (err && err.message ? err.message : String(err))
     }
+  },
 
-    this.probeMounted = false
-    this._initInProgress = false
-    const verdict = result === 'OK'
-      ? 'memory/size limit likely'
-      : 'Vela canvas API quirk likely'
-    this._reportError('canvasInit', baseMsg + ' | probe 100x100: ' + result + ' -> ' + verdict)
+  _canIUse(query) {
+    try {
+      return typeof this.$canIUse === 'function' ? String(this.$canIUse(query)) : 'n/a(<API3)'
+    } catch (err) {
+      return 'threw'
+    }
+  },
+
+  // Builds the on-screen diagnostic lines (split into short chunks for the round 466px screen)
+  _refreshDiag() {
+    const c = this._diagCanvas
+    const di = this._deviceInfo
+    const raw = []
+    raw.push('typeof canvas: ' + (c === null ? 'null' : typeof c))
+    raw.push('Object.keys(canvas): ' + this._safeKeys(c))
+    raw.push('proto: ' + this._safeProtoNames(c))
+    raw.push('typeof getContext: ' + (c ? typeof c.getContext : 'n/a'))
+    raw.push('manifest minAPILevel: ' + MANIFEST_MIN_API_LEVEL)
+    if (!di) {
+      raw.push('device APILevel: pending')
+    } else if (di.error) {
+      raw.push('device: ' + di.error)
+    } else {
+      raw.push('device APILevel: ' + (di.APILevel !== undefined ? di.APILevel : 'n/a(<API2)'))
+      raw.push((di.model || '?') + ' ' + (di.osVersionName || '') + ' pv' + (di.platformVersionCode !== undefined ? di.platformVersionCode : '?'))
+    }
+    raw.push('canIUse canvas=' + this._canIUse('canvas') + ' getContext=' + this._canIUse('canvas.method.getContext'))
+    if (this._lastCtxError) raw.push(this._lastCtxError)
+
+    const lines = []
+    raw.forEach((line) => {
+      let rest = String(line)
+      let chunks = 0
+      while (rest.length > 0 && chunks < 4) {
+        lines.push(rest.slice(0, DIAG_CHUNK))
+        rest = rest.slice(DIAG_CHUNK)
+        chunks += 1
+      }
+    })
+    this.diagLines = lines
   },
 
   loadSavedState() {
@@ -643,7 +597,7 @@ export default {
       }
       this._safeRender()
     } else if (!this.hasError) {
-      this._beginCanvasInit(false)
+      if (!this._tryAcquireContext('onShow')) this._scheduleRetry()
     }
   },
 
@@ -690,48 +644,27 @@ export default {
   onRetryInit() {
     this.hasError = false
     this.errorMessage = ''
+    this.diagLines = []
     this.stopLoop()
+    this._clearInitTimer()
     this._ctx = null
-    this.probeMounted = false
-    this._remountCount = 1
-    this._remountCanvas()
+    this._initAttempt = 0
+    this._lastCtxError = ''
+    if (!this._tryAcquireContext('retry')) this._scheduleRetry()
   },
 
-  // Map a touch to 466x466 logical game coordinates.
-  // Prefer screen-space clientX/Y relative to the full-screen host (unaffected by the canvas' 2x
-  // transform). Fallback offsetX/Y: host-local is already logical; canvas-local is 233-space -> /0.5.
   _extractPoint(e) {
     const list = (e && e.touches && e.touches.length > 0)
       ? e.touches
       : (e && e.changedTouches && e.changedTouches.length > 0 ? e.changedTouches : null)
     if (!list) return null
     const t = list[0]
-    let x = 0
-    let y = 0
-    if (typeof t.clientX === 'number' && typeof t.clientY === 'number') {
-      x = t.clientX - this.canvasLeft
-      y = t.clientY - this.canvasTop
-    } else if (typeof t.offsetX === 'number' && typeof t.offsetY === 'number') {
-      const fromCanvas = !!(e.target && e.target.id === 'gameCanvas')
-      x = fromCanvas ? t.offsetX / RENDER_SCALE : t.offsetX
-      y = fromCanvas ? t.offsetY / RENDER_SCALE : t.offsetY
-    }
-    x = Math.max(0, Math.min(466, x))
-    y = Math.max(0, Math.min(466, y))
+    const x = typeof t.offsetX === 'number' ? t.offsetX : ((t.clientX || 0) - this.canvasLeft)
+    const y = typeof t.offsetY === 'number' ? t.offsetY : ((t.clientY || 0) - this.canvasTop)
     return { x: x, y: y }
   },
 
-  // The same touch may fire on both the canvas and its host div (event bubbling); handle it once.
-  _acceptTouch(type) {
-    const now = Date.now()
-    if (type === this._lastTouchType && now - this._lastTouchAt < 12) return false
-    this._lastTouchType = type
-    this._lastTouchAt = now
-    return true
-  },
-
   handleTouchStart(e) {
-    if (!this._acceptTouch('start')) return
     try {
       const pt = this._extractPoint(e)
       if (pt && this._engine) {
@@ -744,7 +677,6 @@ export default {
   },
 
   handleTouchMove(e) {
-    if (!this._acceptTouch('move')) return
     try {
       const pt = this._extractPoint(e)
       if (pt && this._engine) {
@@ -756,7 +688,6 @@ export default {
   },
 
   handleTouchEnd() {
-    if (!this._acceptTouch('end')) return
     try {
       if (this._engine) {
         this._engine.handleTouchEnd()
