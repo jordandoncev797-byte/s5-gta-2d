@@ -60,7 +60,23 @@ const JOY_MAX_RADIUS = 64
 const AIM_ASSIST_CONE_RAD = (35 * Math.PI) / 180
 const ESCAPE_SECONDS = 14.0 // 12-15s fair cooldown
 const POLICE_SIGHT_RADIUS = 300
-const MIN_POLICE_SPAWN_DIST = 420 // Strictly off-screen (>= 420px away!)
+const MIN_POLICE_SPAWN_DIST = 260 // Strictly off-screen: the round 466px display only shows a 233px radius
+
+// ---- ACTIVE-BUBBLE SIMULATION (Xiaomi Watch S5 MCU budget) ----
+// Physics, AI, traffic and collisions only run inside a tight bubble around the player. Anything
+// beyond DESPAWN_R is discarded immediately (mission entities are frozen instead), and parked cars
+// are regenerated deterministically per parking stall (seeded) when the player comes back.
+const BUBBLE_R = 320
+const DESPAWN_R = 380
+const SPAWN_MIN_R = 250
+const SPAWN_MAX_R = 330
+const MAX_TRAFFIC = 5
+const MAX_STREET_PEDS = 6
+const MAX_POLICE_CARS = 4
+const STALL_LIVE_R = 330
+const STALL_RESET_R = 440
+const CHUNK_TICK = 0.25
+const PARK_KINDS = ['COMPACT', 'SEDAN', 'MUSCLE', 'TAXI', 'PICKUP', 'SUPERCAR']
 const VEHICLE_FIRE_DURATION = 2.6 // Clear engine-fire countdown so player can double-tap to bail out
 const MAX_ACTIVE_AMBULANCES = 2 // Strict island-wide cap on active EMS ambulances
 
@@ -262,6 +278,7 @@ export function createVelaGameEngine(hooks) {
     if (prof.playerPosition && !collidesWorldSolid(map, prof.playerPosition.x, prof.playerPosition.y, 10)) {
       state.px = prof.playerPosition.x
       state.py = prof.playerPosition.y
+      state.chunkForceFill = true
     }
   }
 
@@ -497,6 +514,7 @@ export function createVelaGameEngine(hooks) {
 
   // Emit authentic dual rear-wheel tire skid marks during hard turns or drifts
   function emitDualSkidMarks(car, alpha) {
+    if (cb.lowFx) return
     const ca = Math.cos(car.angle)
     const sa = Math.sin(car.angle)
     const rx = -sa * (car.h * 0.36)
@@ -646,31 +664,35 @@ export function createVelaGameEngine(hooks) {
     return v
   }
 
+  // Local road spawn inside the active bubble ring (picks roads crossing the ring, not the whole map)
   function pickRoadSpawn(minDist, maxDist) {
-    for (let attempt = 0; attempt < 30; attempt++) {
+    const gMin = map.ringMinIdx
+    const gMax = map.ringMaxIdx
+    for (let attempt = 0; attempt < 24; attempt++) {
       const horiz = Math.random() < 0.5
       const lane = Math.random() < 0.5 ? 0 : 1
       let x = 0
       let y = 0
       let angle = 0
-      const span = map.ringMaxIdx - map.ringMinIdx
+      // Road grid lines whose centre lies within maxDist of the player on the cross axis
+      const near = horiz ? state.py : state.px
+      const lo = clamp(Math.floor((near - maxDist) / CELL_SIZE), gMin, gMax)
+      const hi = clamp(Math.ceil((near + maxDist) / CELL_SIZE), gMin, gMax)
+      const g = lo + Math.floor(Math.random() * (hi - lo + 1))
+      const rw = getRoadWidthAt(g)
+      const laneOff = rw >= BOULEVARD_W ? 26 : 16
+      const rc = getRoadCenterAt(g)
+      const along = (horiz ? state.px : state.py) + (Math.random() * 2 - 1) * maxDist
+      const alongC = clamp(along, map.roadMin + 40, map.roadMax - 40)
       if (horiz) {
-        const gy = map.ringMinIdx + Math.floor(Math.random() * (span + 1))
-        const rw = getRoadWidthAt(gy)
-        const laneOff = rw >= BOULEVARD_W ? 26 : 16
-        const rcY = getRoadCenterAt(gy)
         // Right-hand lanes: lane=0 -> Westbound (top), lane=1 -> Eastbound (bottom)
-        y = rcY + (lane === 0 ? -laneOff : laneOff)
-        x = map.roadMin + 40 + Math.random() * (map.roadMax - map.roadMin - 80)
+        y = rc + (lane === 0 ? -laneOff : laneOff)
+        x = alongC
         angle = lane === 0 ? Math.PI : 0
       } else {
-        const gx = map.ringMinIdx + Math.floor(Math.random() * (span + 1))
-        const rw = getRoadWidthAt(gx)
-        const laneOff = rw >= BOULEVARD_W ? 26 : 16
-        const rcX = getRoadCenterAt(gx)
         // Right-hand lanes: lane=0 -> Southbound (left), lane=1 -> Northbound (right)
-        x = rcX + (lane === 0 ? -laneOff : laneOff)
-        y = map.roadMin + 40 + Math.random() * (map.roadMax - map.roadMin - 80)
+        x = rc + (lane === 0 ? -laneOff : laneOff)
+        y = alongC
         angle = lane === 0 ? Math.PI / 2 : -Math.PI / 2
       }
       const d = hypot2(x - state.px, y - state.py)
@@ -692,7 +714,7 @@ export function createVelaGameEngine(hooks) {
   }
 
   function spawnCivilianTraffic(offScreenOnly) {
-    const pt = pickRoadSpawn(offScreenOnly ? 320 : 120, offScreenOnly ? 680 : 950)
+    const pt = pickRoadSpawn(offScreenOnly ? SPAWN_MIN_R : 90, SPAWN_MAX_R)
     if (!pt) return
     const roll = Math.random()
     const kind =
@@ -713,14 +735,14 @@ export function createVelaGameEngine(hooks) {
     const goalY = state.hasLastKnownPos ? state.lastKnownY : state.py
     const precinctD = hypot2(map.precinct.spawnX - state.px, map.precinct.spawnY - state.py)
 
-    // 45% chance to dispatch directly from the Police Station if it's safely off-screen (>= 420px)
-    if (precinctD >= MIN_POLICE_SPAWN_DIST && precinctD <= 1300 && Math.random() < 0.45) {
+    // Dispatch from the Police Station only if it lies inside the active bubble but off-screen
+    if (precinctD >= MIN_POLICE_SPAWN_DIST && precinctD <= BUBBLE_R && Math.random() < 0.45) {
       spawnVehicleAt(kind, map.precinct.spawnX, map.precinct.spawnY, Math.PI / 2, true, false, '')
       return
     }
 
-    // Otherwise spawn on an off-screen road at least 420px away (NEVER on screen!)
-    const pt = pickRoadSpawn(MIN_POLICE_SPAWN_DIST, 760)
+    // Otherwise spawn on an off-screen road in the bubble ring (NEVER on screen!)
+    const pt = pickRoadSpawn(MIN_POLICE_SPAWN_DIST, SPAWN_MAX_R)
     if (!pt) return
     spawnVehicleAt(kind, pt.x, pt.y, Math.atan2(goalY - pt.y, goalX - pt.x), true, false, '')
   }
@@ -731,14 +753,15 @@ export function createVelaGameEngine(hooks) {
     const dirY = Math.sin(state.pAngle)
     const originX = state.hasLastKnownPos ? state.lastKnownX : state.px
     const originY = state.hasLastKnownPos ? state.lastKnownY : state.py
-    const targetX = clamp(originX + dirX * 510, map.roadMin + 80, map.roadMax - 80)
-    const targetY = clamp(originY + dirY * 510, map.roadMin + 80, map.roadMax - 80)
+    const targetX = clamp(originX + dirX * 290, map.roadMin + 80, map.roadMax - 80)
+    const targetY = clamp(originY + dirY * 290, map.roadMin + 80, map.roadMax - 80)
     const gx = clamp(Math.round((targetX - STREET_W * 0.5) / CELL_SIZE), map.ringMinIdx, map.ringMaxIdx)
     const gy = clamp(Math.round((targetY - STREET_W * 0.5) / CELL_SIZE), map.ringMinIdx, map.ringMaxIdx)
     const sx = getRoadCenterAt(gx)
     const sy = getRoadCenterAt(gy)
 
-    if (hypot2(sx - state.px, sy - state.py) < MIN_POLICE_SPAWN_DIST) return
+    const rbD = hypot2(sx - state.px, sy - state.py)
+    if (rbD < MIN_POLICE_SPAWN_DIST || rbD > BUBBLE_R) return
     if (collidesWorldSolid(map, sx, sy, 28)) return
 
     const kind = state.wantedStars >= 4 ? 'SWAT' : 'POLICE'
@@ -812,8 +835,9 @@ export function createVelaGameEngine(hooks) {
     let sy = map.hospital.spawnY
     const hospDist = hypot2(sx - targetPed.x, sy - targetPed.y)
     const hospPlayerDist = hypot2(sx - state.px, sy - state.py)
-    if (hospDist > 1350 || hospPlayerDist < 280) {
-      const pt = pickRoadSpawn(380, 720)
+    // Ambulances spawn in the off-screen bubble ring unless the hospital itself is inside the bubble
+    if (hospPlayerDist < SPAWN_MIN_R || hospPlayerDist > BUBBLE_R) {
+      const pt = pickRoadSpawn(SPAWN_MIN_R, SPAWN_MAX_R)
       if (!pt) {
         enqueueAmbulanceCall(targetPed.id)
         return null
@@ -980,10 +1004,12 @@ export function createVelaGameEngine(hooks) {
   }
 
   function spawnCivilianPed(offScreenOnly) {
-    const span = map.ringMaxIdx - map.ringMinIdx
+    // Local cells only: the 3x3 city blocks around the player (active bubble)
+    const cgx = Math.floor(state.px / CELL_SIZE)
+    const cgy = Math.floor(state.py / CELL_SIZE)
     for (let a = 0; a < 18; a++) {
-      const gx = map.ringMinIdx + Math.floor(Math.random() * span)
-      const gy = map.ringMinIdx + Math.floor(Math.random() * span)
+      const gx = clamp(cgx - 1 + Math.floor(Math.random() * 3), map.ringMinIdx, map.ringMaxIdx - 1)
+      const gy = clamp(cgy - 1 + Math.floor(Math.random() * 3), map.ringMinIdx, map.ringMaxIdx - 1)
       // Never spawn peds inside water channel cells
       if (gy === 7 || (gx === 7 && gy < 7)) continue
       const rwX = getRoadWidthAt(gx)
@@ -1020,8 +1046,8 @@ export function createVelaGameEngine(hooks) {
       }
 
       const d = hypot2(x - state.px, y - state.py)
-      if (offScreenOnly && (d < 290 || d > 620)) continue
-      if (!offScreenOnly && d < 80) continue
+      if (offScreenOnly && (d < SPAWN_MIN_R || d > SPAWN_MAX_R)) continue
+      if (!offScreenOnly && (d < 70 || d > SPAWN_MAX_R)) continue
       if (collidesWorldSolid(map, x, y, 8)) continue
       const role = Math.random() < 0.24 ? 'GANG' : 'CIV'
       const ped = spawnPed(role, x, y, role === 'CIV', '')
@@ -1049,6 +1075,7 @@ export function createVelaGameEngine(hooks) {
   }
 
   function spawnParticleBurst(x, y, color, count, speed) {
+    if (cb.lowFx) return // native watch renderer draws no particles: skip the simulation cost entirely
     for (let i = 0; i < count; i++) {
       const pt = pools.particles.acquire()
       if (!pt) break
@@ -1202,7 +1229,7 @@ export function createVelaGameEngine(hooks) {
     const peds = pools.peds.items
     for (let i = 0; i < peds.length; i++) {
       const p = peds[i]
-      if (!p.active || p.downTimer > 0) continue
+      if (!p.active || p.frozen || p.downTimer > 0) continue
       const d = hypot2(p.x - originX, p.y - originY)
       if (p.role === 'COP') {
         if (isLoud && d <= 350) return true
@@ -1315,7 +1342,7 @@ export function createVelaGameEngine(hooks) {
     const peds = pools.peds.items
     for (let i = 0; i < peds.length; i++) {
       const p = peds[i]
-      if (!p.active || p.downTimer > 0) continue
+      if (!p.active || p.frozen || p.downTimer > 0) continue
       const dx = p.x - state.px
       const dy = p.y - state.py
       const d = hypot2(dx, dy)
@@ -1385,7 +1412,7 @@ export function createVelaGameEngine(hooks) {
       const peds = pools.peds.items
       for (let i = 0; i < peds.length; i++) {
         const p = peds[i]
-        if (!p.active || p.downTimer > 0) continue
+        if (!p.active || p.frozen || p.downTimer > 0) continue
         const dx = p.x - state.px
         const dy = p.y - state.py
         const d = hypot2(dx, dy)
@@ -1829,7 +1856,64 @@ export function createVelaGameEngine(hooks) {
     }
 
     state.mode = 'PLAYING'
+    state.chunkForceFill = true
     persistProgress(false)
+  }
+
+  // ---- CHUNKED PARKED-CAR POPULATION (deterministic per-stall seed) ----
+  // A stall spawns its parked car when it enters the active bubble (off-screen ring) and is reset
+  // once the player is far away; coming back regenerates the same kind/colour from the seed.
+  const stallList = []
+  ;(function buildStallList() {
+    const lots = map.parkingLots || []
+    for (let i = 0; i < lots.length; i++) {
+      const sts = lots[i].stalls || []
+      for (let j = 0; j < sts.length; j++) {
+        stallList.push({
+          x: sts[j].x,
+          y: sts[j].y,
+          angle: sts[j].angle,
+          prefer: sts[j].preferKind || '',
+          seed: (i * 31 + j * 17 + 7) & 1023,
+          live: false
+        })
+      }
+    }
+  })()
+
+  function resetStallChunks() {
+    for (let i = 0; i < stallList.length; i++) stallList[i].live = false
+    state.chunkForceFill = true
+    state.chunkTimer = 0
+  }
+
+  function updateStallChunks(force) {
+    for (let i = 0; i < stallList.length; i++) {
+      const st = stallList[i]
+      const d = hypot2(st.x - state.px, st.y - state.py)
+      if (st.live) {
+        if (d > STALL_RESET_R) st.live = false
+        continue
+      }
+      if (d > STALL_LIVE_R) continue
+      if (!force && d < SPAWN_MIN_R - 15) continue // never pop a parked car in on-screen
+      if (st.seed % 5 >= 3) {
+        st.live = true // deterministic empty bay
+        continue
+      }
+      if (!isSpotClearOfWorldAndCars(st.x, st.y, 14, 0)) continue // retry next chunk tick
+      st.live = true
+      const kind = st.prefer || PARK_KINDS[st.seed % PARK_KINDS.length]
+      const v = spawnVehicleAt(kind, st.x, st.y, st.angle, false, false, '')
+      if (v) {
+        const spec = VEHICLE_CLASSES[kind]
+        if (spec && spec.colors && spec.colors.length) v.color = spec.colors[st.seed % spec.colors.length]
+      }
+    }
+  }
+
+  function isPersistentVehicle(v) {
+    return !!(v.isMissionTarget || v.missionTag)
   }
 
   function resetWorldFresh(stayOnTitle) {
@@ -1860,19 +1944,8 @@ export function createVelaGameEngine(hooks) {
     spawnVehicleAt('MUSCLE', state.px - 68, state.py - 18, Math.PI, false, false, '')
     spawnVehicleAt('TAXI', state.px - 64, state.py + 52, Math.PI, false, false, '')
 
-    // Populate marked Parking Bays/Lots across the island with neatly parked cars!
-    const lots = map.parkingLots || []
-    const parkKinds = ['COMPACT', 'SEDAN', 'MUSCLE', 'TAXI', 'PICKUP', 'SUPERCAR']
-    let parkedCount = 0
-    for (let i = 0; i < lots.length && parkedCount < 10; i++) {
-      const lot = lots[i]
-      if (!lot.stalls || lot.stalls.length === 0) continue
-      const st = lot.stalls[i % lot.stalls.length]
-      if (hypot2(st.x - state.px, st.y - state.py) > 1400) continue
-      const pKind = st.preferKind || parkKinds[i % parkKinds.length]
-      spawnVehicleAt(pKind, st.x, st.y, st.angle, false, false, '')
-      parkedCount++
-    }
+    // Parked cars are populated per stall by the chunk system (updateStallChunks), not island-wide
+    resetStallChunks()
 
     // Tucked-away exploration rewards inside subtle hidden/secret paths!
     const secrets = map.secretPaths || []
@@ -1884,8 +1957,8 @@ export function createVelaGameEngine(hooks) {
       }
     }
 
-    for (let i = 0; i < 18; i++) spawnCivilianTraffic(false)
-    for (let i = 0; i < 28; i++) spawnCivilianPed(false)
+    for (let i = 0; i < MAX_TRAFFIC - 1; i++) spawnCivilianTraffic(false)
+    for (let i = 0; i < MAX_STREET_PEDS - 1; i++) spawnCivilianPed(false)
 
     state.mode = stayOnTitle ? 'TITLE' : 'PLAYING'
     notifyUi()
@@ -2219,6 +2292,14 @@ export function createVelaGameEngine(hooks) {
       }
     }
 
+    // Active-bubble chunk streaming (parked cars) at a low fixed cadence
+    state.chunkTimer = (state.chunkTimer || 0) - step
+    if (state.chunkTimer <= 0 || state.chunkForceFill) {
+      state.chunkTimer = CHUNK_TICK
+      updateStallChunks(!!state.chunkForceFill)
+      state.chunkForceFill = false
+    }
+
     updateVehicles(step)
     updatePeds(step)
     // STRICT PRE-RENDER COLLISION ENFORCEMENT PASS: guarantees ZERO walking or driving through cars!
@@ -2517,7 +2598,7 @@ export function createVelaGameEngine(hooks) {
     // 2. Clean full stop for pedestrians crossing in front of the car
     for (let i = 0; i < peds.length; i++) {
       const p = peds[i]
-      if (!p.active || p.downTimer > 0) continue
+      if (!p.active || p.frozen || p.downTimer > 0) continue
       const dx = p.x - v.x
       const dy = p.y - v.y
       if (dx * dx + dy * dy > (pedLook + 12) * (pedLook + 12)) continue
@@ -2621,6 +2702,17 @@ export function createVelaGameEngine(hooks) {
     for (let i = 0; i < cars.length; i++) {
       const v = cars[i]
       if (!v.active) continue
+
+      // ACTIVE BUBBLE: no physics/AI outside BUBBLE_R; discard non-persistent cars beyond DESPAWN_R
+      if (v.id !== state.playerCarId) {
+        const dBubble = hypot2(state.px - v.x, state.py - v.y)
+        if (dBubble > BUBBLE_R) {
+          v.frozen = true
+          if (dBubble > DESPAWN_R && !isPersistentVehicle(v)) v.active = false
+          continue
+        }
+      }
+      v.frozen = false
 
       if (v.crashCooldown > 0) v.crashCooldown = Math.max(0, v.crashCooldown - step)
       if (v.swerveTimer > 0) v.swerveTimer = Math.max(0, v.swerveTimer - step)
@@ -3104,10 +3196,10 @@ export function createVelaGameEngine(hooks) {
     for (let iter = 0; iter < 4; iter++) {
       for (let i = 0; i < cars.length; i++) {
         const a = cars[i]
-        if (!a.active) continue
+        if (!a.active || a.frozen) continue
         for (let j = i + 1; j < cars.length; j++) {
           const b = cars[j]
-          if (!b.active) continue
+          if (!b.active || b.frozen) continue
           const hit = testVehicleObbOverlap(a, b)
           if (!hit) continue
 
@@ -3245,7 +3337,7 @@ export function createVelaGameEngine(hooks) {
       for (let iter = 0; iter < 2; iter++) {
         for (let i = 0; i < cars.length; i++) {
           const v = cars[i]
-          if (!v.active) continue
+          if (!v.active || v.frozen) continue
           const sep = resolveCircleVsVehicle(state.px, state.py, 9.5, v)
           if (sep) {
             const safeP = resolveWorldCollision(map, sep.x, sep.y, 9.5)
@@ -3266,10 +3358,10 @@ export function createVelaGameEngine(hooks) {
     // 3. 2-Iteration Strict Standing Pedestrians vs. Every Vehicle OBB MTV Separation
     for (let i = 0; i < peds.length; i++) {
       const p = peds[i]
-      if (!p.active || p.downTimer > 0) continue
+      if (!p.active || p.frozen || p.downTimer > 0) continue
       for (let c = 0; c < cars.length; c++) {
         const car = cars[c]
-        if (!car.active) continue
+        if (!car.active || car.frozen) continue
         const sep = resolveCircleVsVehicle(p.x, p.y, 7.5, car)
         if (sep) {
           // AI Ambulances yield cleanly and never run over bystanders!
@@ -3302,7 +3394,7 @@ export function createVelaGameEngine(hooks) {
     if (state.playerCarId === null) {
       for (let i = 0; i < peds.length; i++) {
         const p = peds[i]
-        if (!p.active || p.downTimer > 0 || p.knockdownTimer > 0) continue
+        if (!p.active || p.frozen || p.downTimer > 0 || p.knockdownTimer > 0) continue
         const dx = p.x - state.px
         const dy = p.y - state.py
         const d2 = dx * dx + dy * dy
@@ -3441,6 +3533,15 @@ export function createVelaGameEngine(hooks) {
     for (let i = 0; i < peds.length; i++) {
       const p = peds[i]
       if (!p.active) continue
+
+      // ACTIVE BUBBLE: freeze peds outside BUBBLE_R, discard non-mission peds beyond DESPAWN_R
+      const dBubble = hypot2(state.px - p.x, state.py - p.y)
+      if (dBubble > BUBBLE_R) {
+        p.frozen = true
+        if (dBubble > DESPAWN_R && !p.missionTag) p.active = false
+        continue
+      }
+      p.frozen = false
 
       // Handle knocked-out / fatal state countdown cleanly before recycling pool slot
       if (p.downTimer > 0) {
@@ -4173,16 +4274,16 @@ export function createVelaGameEngine(hooks) {
   }
 
   function updateFairPoliceSystem(step) {
-    // Keep civilian traffic & peds lively
-    const civCars = pools.vehicles.countActive(function (v) { return !v.isPolice })
-    if (civCars < 16 && Math.random() < 0.08) spawnCivilianTraffic(true)
+    // Keep civilian traffic & peds lively INSIDE the active bubble only
+    const civCars = pools.vehicles.countActive(function (v) { return !v.isPolice && v.occupied && !v.frozen })
+    if (civCars < MAX_TRAFFIC && Math.random() < 0.12) spawnCivilianTraffic(true)
 
-    const civPeds = pools.peds.countActive(function (p) { return p.role === 'CIV' && p.downTimer <= 0 })
-    if (civPeds < 20 && Math.random() < 0.1) spawnCivilianPed(true)
+    const civPeds = pools.peds.countActive(function (p) { return (p.role === 'CIV' || p.role === 'GANG') && p.downTimer <= 0 && !p.frozen })
+    if (civPeds < MAX_STREET_PEDS && Math.random() < 0.12) spawnCivilianPed(true)
 
     if (state.wantedStars > 0) {
       const polCars = pools.vehicles.countActive(function (v) { return v.isPolice })
-      const maxPol = Math.min(6, 1 + state.wantedStars)
+      const maxPol = Math.min(MAX_POLICE_CARS, 1 + state.wantedStars)
 
       state.policeSpawnTimer -= step
       if (state.policeSpawnTimer <= 0 && polCars < maxPol) {

@@ -1,30 +1,31 @@
-// Native Xiaomi Vela OS DOM renderer for Vela Vice (replaces the old 2D canvas renderer: the canvas
-// component is a non-functional stub on Xiaomi Watch S5 firmware and never yields a 2D context).
+// Native Xiaomi Vela OS sprite renderer for Vela Vice (v2.2, tuned for the Xiaomi Watch S5 MCU).
 //
-// Uses ONLY documented Vela JS components & styles: <div>/<text>, position:absolute, left/top,
-// width/height, background-color and border-width/border-color/border-radius (Vela requires
-// border-width + border-color whenever border-radius is set). No CSS rotation/scaling or shadows,
-// no pseudo-classes, no browser globals.
+// No canvas: the world is drawn with documented Vela components only -
+//   <image> sprites (cars, characters, palms/trees, roof details, lane markings, pickups) and
+//   <div> blocks (ground, asphalt, building roofs, bullets, explosions) using only position:absolute,
+//   left/top/width/height, background-color and border-width/border-color/border-radius.
 //
-// Everything is drawn from FIXED-SIZE object pools bound to Vela `for` loops, so the node count
-// (and RAM) stays flat wherever the player goes:
-//  - World layer: ONE 4800x4800 container shifted by -camera every frame (2 style updates).
-//    Static map tiles live in world coordinates and are only re-culled into the tile pool after the
-//    camera moved RECULL_DIST px (chunk-style slot recycling), so most frames touch no tile at all.
-//  - Dynamic entities (cars, peds, bullets, pickups, explosions): nearest-N inside the viewport.
-//  - Player, HUD, radar and full map in screen space (466x466, centre 233,233).
-//
-// Slots carry a precomputed inline style string `s` and a visibility flag `v`; values are only
-// written when they change, so the Vela MVVM layer only patches nodes that really moved.
+// MCU / LVGL budget rules applied here:
+//  * Every PNG is authored at its exact on-screen size (src/common/sprites, tools/generate-sprites.ps1)
+//    so LVGL only blits - it never has to scale an image.
+//  * Tiny fixed pools: 24 map tiles total (ground 5, roads 4, lanes 3, buildings 6, roof sprites 3,
+//    props 3) + 4 cars, 5 NPCs, 4 bullets, 3 pickups, 2 explosions, 6 radar blips.
+//  * Map tiles are culled against the round 466px screen (circle test) and only re-culled after the
+//    camera moved RECULL_DIST px. Entities keep "sticky" pool slots so a slot only changes when its
+//    entity changes.
+//  * All left/top values are integers; an element's style is not rewritten unless it moved >= 2px
+//    (MOVE_EPS) or its sprite changed.
+//  * HUD / radar / clock / cash / health / armour / stars refresh every HUD_MS (300ms, ~3 Hz).
 
 import {
   CENTER,
-  HUD_BTN_WEAPON,
-  HUD_BTN_MAP,
-  HUD_BTN_CONTEXT,
   CELL_SIZE,
   RING_MIN_IDX,
   RING_MAX_IDX,
+  CANAL_Y1,
+  CANAL_Y2,
+  INLET_X1,
+  INLET_X2,
   getRoadWidthAt,
   getRoadCenterAt,
   isBoulevardIndex,
@@ -34,28 +35,32 @@ import { WEAPONS } from './entities.js'
 import { getMissionByIndex } from './missions.js'
 
 export const POOL_SIZES = {
-  tiles: 96,
-  props: 18,
-  pickups: 6,
-  peds: 8,
-  cars: 6,
-  bullets: 8,
-  fx: 4,
+  ground: 5,
+  roads: 4,
+  lanes: 3,
+  buildings: 6,
+  roofs: 3,
+  props: 3,
+  pickups: 3,
+  peds: 5,
+  cars: 4,
+  bullets: 4,
+  fx: 2,
   stars: 5,
-  radarRoads: 12,
-  radarBlips: 12
+  radarBlips: 6
 }
 
+const SPR = '/common/sprites/'
 const VIEW = 466
-const VIEW_MARGIN = 170 // world px kept loaded around the viewport in the tile window
-const RECULL_DIST = 90 // re-cull static tiles after the camera moved this far...
-const RECULL_FRAMES = 45 // ...or every N frames (props can be knocked down)
-const ENTITY_MARGIN = 36
-const RADAR_EVERY = 2 // radar refresh cadence (frames)
-const LIGHT_EVERY = 15 // day/night tint refresh cadence (frames)
+const CULL_R = 268 // 233px visible radius + margin
+const ENTITY_R = 262
+const RECULL_DIST = 48
+const RECULL_FRAMES = 40
+const MOVE_EPS = 2
+const HUD_MS = 300
 
 const RADAR = { x: 72, y: 296, size: 84, border: 3, scale: 0.044 }
-const RADAR_C = (RADAR.size - RADAR.border * 2) / 2 // 39: centre inside the radar's border box
+const RADAR_C = (RADAR.size - RADAR.border * 2) / 2
 const RADAR_R = RADAR_C - 2
 
 export const MAP_PANEL = { x: 90, y: 60, size: 286 }
@@ -65,16 +70,51 @@ const COL = {
   sand: '#D9BF84',
   land: '#7C8189',
   asphalt: '#3A3F47',
-  line: '#E5B93A',
   water: '#0B466E',
   bridge: '#646D78',
   lot: '#4B5058',
-  pier: '#8B6B4A',
-  shadow: 'rgba(0,0,0,0.32)',
-  roof: 'rgba(0,0,0,0.30)'
+  pier: '#8B6B4A'
 }
 
-// ---------------------------------------------------------------- helpers
+// ---------------------------------------------------------------- sprite tables (native sizes)
+
+const CAR_SPRITES = {
+  COMPACT: { names: ['car_compact_a', 'car_compact_b'], w: 32, h: 18 },
+  SEDAN: { names: ['car_sedan_a', 'car_sedan_b', 'car_sedan_c'], w: 38, h: 20 },
+  TAXI: { names: ['car_taxi'], w: 38, h: 20 },
+  MUSCLE: { names: ['car_muscle_a', 'car_muscle_b'], w: 41, h: 21 },
+  SUPERCAR: { names: ['car_super_a', 'car_super_b', 'car_super_c'], w: 43, h: 20 },
+  PICKUP: { names: ['car_pickup_a', 'car_pickup_b'], w: 44, h: 22 },
+  ARMORED: { names: ['car_armored'], w: 46, h: 24 },
+  POLICE: { flash: 'car_police', w: 40, h: 21 },
+  SWAT: { flash: 'car_swat', w: 45, h: 23 },
+  AMBULANCE: { flash: 'car_ambulance', w: 44, h: 22 }
+}
+const WRECK = { names: ['car_wreck'], w: 40, h: 21 }
+const CIV_COLORS = ['#E2E8F0', '#F59E0B', '#10B981', '#EC4899', '#38BDF8', '#FB7185']
+const GANG_COLORS = ['#B45309', '#9333EA', '#0F766E', '#BE123C']
+const PICKUP_SPRITES = {
+  CASH: { src: SPR + 'pk_cash.png', w: 16, h: 10 },
+  WEAPON: { src: SPR + 'pk_weapon.png', w: 18, h: 18 },
+  CRATE: { src: SPR + 'pk_crate.png', w: 18, h: 18 },
+  MEDKIT: { src: SPR + 'pk_medkit.png', w: 16, h: 16 }
+}
+const ROOF_SPRITES = {
+  ac: { w: 22, h: 22 },
+  vents: { w: 40, h: 18 },
+  neon_pink: { w: 52, h: 14 },
+  neon_cyan: { w: 52, h: 14 },
+  helipad: { w: 44, h: 44 },
+  hospital: { w: 30, h: 30 },
+  police: { w: 30, h: 30 },
+  solar: { w: 40, h: 24 },
+  skylight: { w: 28, h: 28 },
+  containers: { w: 44, h: 26 },
+  chimney: { w: 12, h: 12 }
+}
+const LANE_LEN = 800
+
+// ---------------------------------------------------------------- small helpers
 
 function boxStyle(x, y, w, h, color, radius, borderW, borderC) {
   let s =
@@ -87,13 +127,31 @@ function boxStyle(x, y, w, h, color, radius, borderW, borderC) {
   return s
 }
 
-function setSlot(slot, s, v) {
-  if (v && slot.s !== s) slot.s = s
-  if (slot.v !== v) slot.v = v
+function imgStyle(x, y, w, h) {
+  return 'left:' + x + 'px;top:' + y + 'px;width:' + w + 'px;height:' + h + 'px;'
 }
 
 function setKey(obj, key, val) {
   if (obj[key] !== val) obj[key] = val
+}
+
+function hideSlot(slot) {
+  if (slot.v) slot.v = false
+}
+
+function colorHash(str) {
+  let h = 0
+  const s = String(str || '')
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) & 1023
+  return h
+}
+
+function rectInCircle(x, y, w, h, cx, cy, r) {
+  const nx = cx < x ? x : cx > x + w ? x + w : cx
+  const ny = cy < y ? y : cy > y + h ? y + h : cy
+  const dx = cx - nx
+  const dy = cy - ny
+  return dx * dx + dy * dy <= r * r
 }
 
 export function makeSlots(n, extra) {
@@ -109,10 +167,7 @@ export function makeSlots(n, extra) {
 }
 
 export function createPlayerView() {
-  return {
-    carV: false, carS: '', carRs: '', carLs: '', carLv: false,
-    footV: true, footS: '', dotS: '', flashV: false, flashS: ''
-  }
+  return { carV: false, carS: '', carSrc: '', footV: true, footS: '', footSrc: SPR + 'ped_player_e.png', flashV: false, flashS: '' }
 }
 
 export function createHudView() {
@@ -141,17 +196,17 @@ function computeLighting(timeOfDay) {
   let g = 16
   let b = 42
   if (hour < 5.0 || hour >= 20.0) {
-    darkness = 0.46
+    darkness = 0.42
   } else if (hour < 7.5) {
     const t = (hour - 5.0) / 2.5
-    darkness = (1 - t) * 0.46
+    darkness = (1 - t) * 0.42
     const warm = Math.sin(t * Math.PI)
     r = Math.round(8 + warm * 155)
     g = Math.round(16 + warm * 78)
     b = Math.round(42 - warm * 10)
   } else if (hour >= 17.5) {
     const t = (hour - 17.5) / 2.5
-    darkness = t * 0.46
+    darkness = t * 0.42
     const warm = Math.sin(t * Math.PI)
     r = Math.round(8 + warm * 165)
     g = Math.round(16 + warm * 72)
@@ -161,14 +216,13 @@ function computeLighting(timeOfDay) {
   const hh = Math.floor(totalMins / 60) % 24
   const mm = totalMins % 60
   return {
-    tint: darkness > 0.01 ? 'rgba(' + r + ',' + g + ',' + b + ',' + darkness.toFixed(2) + ')' : '',
-    night: darkness > 0.15,
+    tint: darkness > 0.02 ? 'rgba(' + r + ',' + g + ',' + b + ',' + darkness.toFixed(2) + ')' : '',
     clock: (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm
   }
 }
 
 function districtFill(map, wx, wy) {
-  if (isPointInWaterChannel(map, wx, wy, 0)) return '#0B466E'
+  if (isPointInWaterChannel(map, wx, wy, 0)) return COL.water
   const im = map.islandMin
   const iM = map.islandMax
   const bm = map.beachMargin
@@ -180,161 +234,183 @@ function districtFill(map, wx, wy) {
   return '#64748B'
 }
 
-// Insertion-sorted nearest-N selection (no allocation, does not mutate engine entities)
-function selectNearest(items, outI, outD, max, cx, cy, x0, y0, x1, y1, skipId) {
-  let n = 0
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i]
-    if (!it.active || it.x < x0 || it.x > x1 || it.y < y0 || it.y > y1) continue
-    if (skipId !== null && skipId !== undefined && it.id === skipId) continue
-    const dx = it.x - cx
-    const dy = it.y - cy
-    const d = dx * dx + dy * dy
-    let j
-    if (n < max) {
-      j = n
-      n += 1
-    } else if (d < outD[max - 1]) {
-      j = max - 1
-    } else {
-      continue
-    }
-    while (j > 0 && outD[j - 1] > d) {
-      outD[j] = outD[j - 1]
-      outI[j] = outI[j - 1]
-      j -= 1
-    }
-    outD[j] = d
-    outI[j] = it
+function dirOf(angle) {
+  const ca = Math.cos(angle || 0)
+  const sa = Math.sin(angle || 0)
+  if (Math.abs(ca) >= Math.abs(sa)) return ca >= 0 ? 'e' : 'w'
+  return sa >= 0 ? 's' : 'n'
+}
+
+// Car sprite (single <image>): class + colour variant + 4-way orientation (+ siren frame)
+function carSprite(v, wanted, isPlayer, out) {
+  const dir = dirOf(v.angle)
+  const vertical = dir === 'n' || dir === 's'
+  let spec = CAR_SPRITES[v.kind] || CAR_SPRITES.SEDAN
+  let name
+  if (v.hp <= 0) {
+    spec = WRECK
+    name = WRECK.names[0]
+  } else if (spec.flash) {
+    const sirenOn =
+      (v.kind === 'AMBULANCE' && (v.targetPedId > 0 || isPlayer)) ||
+      (v.kind !== 'AMBULANCE' && (wanted > 0 || v.isRoadblock || isPlayer))
+    name = spec.flash + '_' + (sirenOn && Math.sin(v.sirenPhase || 0) < 0 ? 1 : 0)
+  } else {
+    name = spec.names[colorHash(v.color) % spec.names.length]
   }
-  return n
+  out.src = SPR + name + '_' + dir + '.png'
+  out.w = vertical ? spec.h : spec.w
+  out.h = vertical ? spec.w : spec.h
 }
 
-// ---------------------------------------------------------------- static world tiles
-
-function pushTile(list, x, y, w, h, c, r, detail, bw, bc) {
-  list.push({ x: x, y: y, w: w, h: h, c: c, r: r || 0, d: !!detail, bw: bw || 0, bc: bc || '' })
+function pedSprite(p) {
+  if (p.downTimer > 0 || p.knockdownTimer > 0) {
+    return SPR + (p.downTimer > 0 && p.downCause === 'FATAL' ? 'ped_down' : 'ped_ko') + '.png'
+  }
+  if (p.role === 'COP') return SPR + 'ped_cop.png'
+  if (p.role === 'PARAMEDIC') return SPR + 'ped_medic.png'
+  if (p.role === 'ENEMY') return SPR + 'ped_enemy.png'
+  if (p.role === 'BOSS') return SPR + 'ped_boss.png'
+  if (p.role === 'GANG') {
+    const gi = GANG_COLORS.indexOf(p.color)
+    return SPR + 'ped_gang_' + (gi >= 0 ? gi : colorHash(p.color) % GANG_COLORS.length) + '.png'
+  }
+  const ci = CIV_COLORS.indexOf(p.color)
+  return SPR + 'ped_civ_' + (ci >= 0 ? ci : colorHash(p.color) % CIV_COLORS.length) + '.png'
 }
 
-function buildStaticWorldTiles(map) {
-  const list = []
+function roofKindFor(b) {
+  const seed = b.seed || 0
+  switch (b.roofType) {
+    case 'POLICE': return 'police'
+    case 'HOSPITAL': return 'hospital'
+    case 'HELIPAD': return 'helipad'
+    case 'DINER': return 'neon_pink'
+    case 'SHOP': return 'neon_cyan'
+    case 'SHOP_BLOCK': return seed % 2 === 0 ? 'neon_pink' : 'neon_cyan'
+    case 'BANK': return 'solar'
+    case 'CONTAINERS': return 'containers'
+    case 'WAREHOUSE': return seed % 2 === 0 ? 'vents' : 'ac'
+    case 'GARAGE': return 'vents'
+    case 'HOUSE': return 'chimney'
+    default: return seed % 3 === 0 ? 'ac' : seed % 3 === 1 ? 'skylight' : 'vents'
+  }
+}
+
+// ---------------------------------------------------------------- static world layers
+
+function buildStaticLayers(map) {
+  const L = { ground: [], roads: [], lanes: [], buildings: [], roofs: [], props: [] }
   const im = map.islandMin
   const iM = map.islandMax
   const bm = map.beachMargin
+  const W = map.worldSize
   const rMin = map.roadMin
   const rMax = map.roadMax
+  function g(x, y, w, h, c, r, bw, bc) {
+    L.ground.push({ x: x, y: y, w: w, h: h, s: boxStyle(x, y, w, h, c, r || 0, bw || 0, bc || '') })
+  }
 
-  // Ground: beach band + island pavement + piers
-  pushTile(list, im - bm, im - bm, iM - im + bm * 2, iM - im + bm * 2, COL.sand)
-  pushTile(list, im, im, iM - im, iM - im, COL.land)
+  // Ground: ocean + beach only near the coast (the world container itself is pavement-coloured)
+  const o0 = im - bm
+  const o1 = iM + bm
+  g(0, 0, W, o0, COL.ocean)
+  g(0, o1, W, W - o1, COL.ocean)
+  g(0, o0, o0, o1 - o0, COL.ocean)
+  g(o1, o0, W - o1, o1 - o0, COL.ocean)
+  g(o0, o0, o1 - o0, bm, COL.sand)
+  g(o0, iM, o1 - o0, bm, COL.sand)
+  g(o0, im, bm, iM - im, COL.sand)
+  g(iM, im, bm, iM - im, COL.sand)
   const piers = map.piers || []
-  for (let i = 0; i < piers.length; i++) {
-    const p = piers[i]
-    pushTile(list, p.x, p.y, p.w, p.h, COL.pier)
-  }
-
-  // Road grid (boulevards 112px, streets 72px) + boulevard centre lines
-  for (let g = RING_MIN_IDX; g <= RING_MAX_IDX; g++) {
-    const rw = getRoadWidthAt(g)
-    const pos = g * CELL_SIZE
-    pushTile(list, pos, rMin, rw, rMax - rMin, COL.asphalt)
-    pushTile(list, rMin, pos, rMax - rMin, rw, COL.asphalt)
-  }
-  for (let g = RING_MIN_IDX; g <= RING_MAX_IDX; g++) {
-    if (!isBoulevardIndex(g)) continue
-    const c = getRoadCenterAt(g)
-    pushTile(list, c - 1, rMin, 2, rMax - rMin, COL.line, 0, true)
-    pushTile(list, rMin, c - 1, rMax - rMin, 2, COL.line, 0, true)
-  }
-
-  // Roundabouts (asphalt disc + green island)
-  const rbs = map.roundabouts || []
-  for (let i = 0; i < rbs.length; i++) {
-    const rb = rbs[i]
-    pushTile(list, rb.x - rb.outerR, rb.y - rb.outerR, rb.outerR * 2, rb.outerR * 2, COL.asphalt, rb.outerR)
-    pushTile(list, rb.x - rb.islandR, rb.y - rb.islandR, rb.islandR * 2, rb.islandR * 2, '#2F6B3F', rb.islandR, false, 2, '#4ADE80')
-  }
-
-  // Water channels, then bridges on top
+  for (let i = 0; i < piers.length; i++) g(piers[i].x, piers[i].y, piers[i].w, piers[i].h, COL.pier, 2, 2, '#5C4630')
   const chans = map.waterChannels || []
-  for (let i = 0; i < chans.length; i++) {
-    const ch = chans[i]
-    pushTile(list, ch.x, ch.y, ch.w, ch.h, COL.water)
-  }
+  for (let i = 0; i < chans.length; i++) g(chans[i].x, chans[i].y, chans[i].w, chans[i].h, COL.water)
   const bridges = map.bridges || []
-  for (let i = 0; i < bridges.length; i++) {
-    const br = bridges[i]
-    pushTile(list, br.x, br.y, br.w, br.h, COL.bridge)
-    if (br.orientation === 'NS') pushTile(list, br.roadX, br.y, br.roadW, br.h, COL.asphalt)
-    else pushTile(list, br.x, br.roadY, br.w, br.roadW, COL.asphalt)
-  }
-
-  // Parking lots
+  for (let i = 0; i < bridges.length; i++) g(bridges[i].x, bridges[i].y, bridges[i].w, bridges[i].h, COL.bridge, 2, 2, '#94A3B8')
+  const rbs = map.roundabouts || []
+  for (let i = 0; i < rbs.length; i++) g(rbs[i].x - rbs[i].outerR, rbs[i].y - rbs[i].outerR, rbs[i].outerR * 2, rbs[i].outerR * 2, COL.asphalt, rbs[i].outerR)
   const lots = map.parkingLots || []
-  for (let i = 0; i < lots.length; i++) {
-    const l = lots[i]
-    pushTile(list, l.x, l.y, l.w, l.h, COL.lot, 4, false, 1, '#9CA3AF')
-  }
-
-  // Walkable ground blocks (parks / yards / plazas) first
+  for (let i = 0; i < lots.length; i++) g(lots[i].x, lots[i].y, lots[i].w, lots[i].h, COL.lot, 4, 1, '#9CA3AF')
   const blds = map.buildings || []
   for (let i = 0; i < blds.length; i++) {
     const b = blds[i]
     if (b.height > 0) continue
-    pushTile(list, b.x, b.y, b.w, b.h, b.color, b.isPark ? 8 : 0, false, b.isPark ? 2 : 0, b.isPark ? b.trim : '')
+    g(b.x, b.y, b.w, b.h, b.color, b.isPark ? 8 : 2, b.isPark ? 2 : 1, b.isPark ? b.trim : (b.wallDark || b.color))
   }
   const fountains = map.fountains || []
   for (let i = 0; i < fountains.length; i++) {
     const f = fountains[i]
-    pushTile(list, f.x - f.radius, f.y - f.radius, f.radius * 2, f.radius * 2, '#38BDF8', f.radius, false, 3, '#CBD5E1')
+    g(f.x - f.radius, f.y - f.radius, f.radius * 2, f.radius * 2, '#38BDF8', f.radius, 3, '#CBD5E1')
   }
 
-  // Solid buildings with top-down depth: all shadows, then wall bodies, then roofs, then roof details
-  const solid = []
+  // Roads: one asphalt strip per grid line; non-boulevard streets stop at the unbridged canals
+  function road(x, y, w, h) {
+    if (w <= 0 || h <= 0) return
+    L.roads.push({ x: x, y: y, w: w, h: h, s: boxStyle(x, y, w, h, COL.asphalt, 0) })
+  }
+  for (let gi = RING_MIN_IDX; gi <= RING_MAX_IDX; gi++) {
+    const rw = getRoadWidthAt(gi)
+    const pos = gi * CELL_SIZE
+    const blvd = isBoulevardIndex(gi)
+    if (blvd) {
+      road(pos, rMin, rw, rMax - rMin)
+      road(rMin, pos, rMax - rMin, rw)
+    } else {
+      road(pos, rMin, rw, CANAL_Y1 - rMin)
+      road(pos, CANAL_Y2, rw, rMax - CANAL_Y2)
+      if (pos + rw < CANAL_Y1) {
+        road(rMin, pos, INLET_X1 - rMin, rw)
+        road(INLET_X2, pos, rMax - INLET_X2, rw)
+      } else {
+        road(rMin, pos, rMax - rMin, rw)
+      }
+    }
+  }
+
+  // Lane markings: native 4x800 / 800x4 dash sprites along every boulevard centre line
+  for (let gi = RING_MIN_IDX; gi <= RING_MAX_IDX; gi++) {
+    if (!isBoulevardIndex(gi)) continue
+    const c = Math.round(getRoadCenterAt(gi)) - 2
+    const span = rMax - rMin
+    const count = Math.ceil(span / LANE_LEN)
+    for (let k = 0; k < count; k++) {
+      const start = Math.min(rMin + k * LANE_LEN, rMax - LANE_LEN)
+      L.lanes.push({ x: c, y: start, w: 4, h: LANE_LEN, src: SPR + 'lane_v.png', s: imgStyle(c, start, 4, LANE_LEN) })
+      L.lanes.push({ x: start, y: c, w: LANE_LEN, h: 4, src: SPR + 'lane_h.png', s: imgStyle(start, c, LANE_LEN, 4) })
+    }
+  }
+
+  // Buildings: ONE roof block each (roof colour + darker wall edge for top-down depth) ...
   for (let i = 0; i < blds.length; i++) {
-    if (blds[i].height > 0) solid.push(blds[i])
-  }
-  for (let i = 0; i < solid.length; i++) {
-    const b = solid[i]
-    const depth = 4 + Math.round(b.height * 7)
-    pushTile(list, b.x + depth, b.y + depth, b.w, b.h, COL.shadow)
-  }
-  for (let i = 0; i < solid.length; i++) {
-    const b = solid[i]
-    pushTile(list, b.x, b.y, b.w, b.h, b.wallDark || b.wall || '#334155')
-  }
-  for (let i = 0; i < solid.length; i++) {
-    const b = solid[i]
-    pushTile(list, b.x + 4, b.y + 4, b.w - 8, b.h - 8, b.color)
-  }
-  for (let i = 0; i < solid.length; i++) {
-    const b = solid[i]
-    if (b.w < 52 || b.h < 52) continue
-    const dw = Math.round(Math.min(b.w, b.h) * 0.28)
-    const heli = b.roofType === 'HELIPAD'
-    pushTile(list, b.x + b.w * 0.5 - dw * 0.5, b.y + b.h * 0.5 - dw * 0.5, dw, dw, b.trim || '#94A3B8', heli ? dw * 0.5 : 3, true, heli ? 3 : 1, heli ? '#FACC15' : (b.trim || '#94A3B8'))
+    const b = blds[i]
+    if (b.height <= 0) continue
+    const edge = b.height >= 1.1 ? 4 : 3
+    L.buildings.push({ x: b.x, y: b.y, w: b.w, h: b.h, s: boxStyle(b.x, b.y, b.w, b.h, b.color, 3, edge, b.wallDark || b.wall || '#1E293B') })
+    // ... plus one native-size rooftop detail sprite (AC unit, neon sign, helipad, hospital cross...)
+    const kind = roofKindFor(b)
+    const spec = ROOF_SPRITES[kind]
+    if (!spec || b.w < spec.w + 12 || b.h < spec.h + 12) continue
+    let rx = Math.round(b.x + (b.w - spec.w) * 0.5)
+    let ry = Math.round(b.y + (b.h - spec.h) * 0.5)
+    if (kind === 'chimney') {
+      rx = Math.round(b.x + b.w - spec.w - 10)
+      ry = Math.round(b.y + 8)
+    }
+    L.roofs.push({ x: rx, y: ry, w: spec.w, h: spec.h, src: SPR + 'roof_' + kind + '.png', s: imgStyle(rx, ry, spec.w, spec.h) })
   }
 
-  // POI ground markers (police, hospital, shops, garages, bank)
-  const pois = map.pois || []
-  for (let i = 0; i < pois.length; i++) {
-    const p = pois[i]
-    const tx = typeof p.triggerX === 'number' ? p.triggerX : p.x
-    const ty = typeof p.triggerY === 'number' ? p.triggerY : p.y
-    pushTile(list, tx - 18, ty - 18, 36, 36, p.color + '55', 18, false, 2, p.color)
+  // Props: palms + trees as single sprites (lamps / traffic lights are not drawn on the watch)
+  const props = map.props || []
+  for (let i = 0; i < props.length; i++) {
+    const p = props[i]
+    if (p.kind !== 'PALM' && p.kind !== 'TREE') continue
+    const sz = p.kind === 'PALM' ? 30 : 26
+    const x = Math.round(p.x - sz * 0.5)
+    const y = Math.round(p.y - sz * 0.5)
+    L.props.push({ x: x, y: y, w: sz, h: sz, ref: p, src: SPR + (p.kind === 'PALM' ? 'prop_palm' : 'prop_tree') + '.png', s: imgStyle(x, y, sz, sz) })
   }
-  return list
-}
-
-function tileStyle(t) {
-  return boxStyle(t.x, t.y, t.w, t.h, t.c, t.r, t.bw, t.bc)
-}
-
-function propStyle(p) {
-  if (p.kind === 'TREE') return boxStyle(p.x - 11, p.y - 11, 22, 22, '#2F7A44', 11, 2, '#1F5C33')
-  if (p.kind === 'PALM') return boxStyle(p.x - 9, p.y - 9, 18, 18, '#3FA05E', 9, 2, '#2D7A45')
-  if (p.kind === 'TRAFFIC_LIGHT') return boxStyle(p.x - 4, p.y - 4, 8, 8, '#111827', 4, 1, '#FACC15')
-  return boxStyle(p.x - 3, p.y - 3, 6, 6, '#CBD5E1', 3, 1, '#64748B')
+  return L
 }
 
 // ---------------------------------------------------------------- full-screen city map (static)
@@ -350,16 +426,12 @@ function buildMapTiles(map) {
   const iM = map.islandMax
   const bm = map.beachMargin
   add(im - bm, im - bm, iM - im + bm * 2, iM - im + bm * 2, COL.sand)
-  add(im, im, 2850 - im, 2040 - im, '#64748B') // Downtown
-  add(im, 2040, 2850 - im, 3240 - 2040, '#9B7865') // Midtown
-  add(2850, im, iM - 2850, 3240 - im, '#678F76') // Suburbs
-  add(im, 3240, iM - im, iM - 3240, '#756E68') // Industrial Docks
+  add(im, im, 2850 - im, 2040 - im, '#64748B')
+  add(im, 2040, 2850 - im, 3240 - 2040, '#9B7865')
+  add(2850, im, iM - 2850, 3240 - im, '#678F76')
+  add(im, 3240, iM - im, iM - 3240, '#756E68')
   const chans = map.waterChannels || []
   for (let i = 0; i < chans.length; i++) add(chans[i].x, chans[i].y, chans[i].w, chans[i].h, COL.water)
-  const blds = map.buildings || []
-  for (let i = 0; i < blds.length; i++) {
-    if (blds[i].isPark) add(blds[i].x, blds[i].y, blds[i].w, blds[i].h, '#16A34A')
-  }
   for (let g = RING_MIN_IDX; g <= RING_MAX_IDX; g++) {
     const c = getRoadCenterAt(g)
     const blvd = isBoulevardIndex(g)
@@ -368,8 +440,6 @@ function buildMapTiles(map) {
     add(c - w * 0.5, map.roadMin, w, map.roadMax - map.roadMin, col)
     add(map.roadMin, c - w * 0.5, map.roadMax - map.roadMin, w, col)
   }
-  const bridges = map.bridges || []
-  for (let i = 0; i < bridges.length; i++) add(bridges[i].x, bridges[i].y, bridges[i].w, bridges[i].h, '#94A3B8')
   const pois = map.pois || []
   for (let i = 0; i < pois.length; i++) {
     out.push({ k: k++, s: boxStyle(pois[i].x * s - 5, pois[i].y * s - 5, 10, 10, pois[i].color, 2, 1, '#FFFFFF') })
@@ -380,168 +450,218 @@ function buildMapTiles(map) {
 // ---------------------------------------------------------------- renderer
 
 export function createDomRenderer(map) {
-  const staticTiles = buildStaticWorldTiles(map)
+  const layers = buildStaticLayers(map)
   const mapTiles = buildMapTiles(map)
-  const props = map.props || []
-  const scratchTiles = []
+  const scratchA = []
+  const scratchD = []
   const nearI = []
   const nearD = []
-  const carScratch = { s: '', rs: '', ls: '', lv: false }
+  const spr = { src: '', w: 0, h: 0 }
+
+  // Per-pool position caches (plain arrays, never reactive) for the 2px move threshold
+  function makeCache(n) {
+    return { x: new Array(n).fill(-99999), y: new Array(n).fill(-99999), key: new Array(n).fill(''), ref: new Array(n).fill(null) }
+  }
+  const caches = {
+    pickups: makeCache(POOL_SIZES.pickups),
+    peds: makeCache(POOL_SIZES.peds),
+    cars: makeCache(POOL_SIZES.cars),
+    bullets: makeCache(POOL_SIZES.bullets),
+    fx: makeCache(POOL_SIZES.fx)
+  }
+  let worldX = -99999
+  let worldY = -99999
   let lastCullX = -99999
   let lastCullY = -99999
   let framesSinceCull = 9999
+  let lastHudAt = 0
   let frame = 0
-  let lastLighting = null
 
-  function cullWorld(vm, camX, camY) {
-    const x0 = camX - VIEW_MARGIN
-    const y0 = camY - VIEW_MARGIN
-    const x1 = camX + VIEW + VIEW_MARGIN
-    const y1 = camY + VIEW + VIEW_MARGIN
+  // Image slot: integer position, skip if moved < MOVE_EPS and sprite unchanged
+  function placeImage(slot, cache, i, x, y, w, h, src) {
+    x = Math.round(x)
+    y = Math.round(y)
+    if (slot.v && cache.key[i] === src && Math.abs(x - cache.x[i]) < MOVE_EPS && Math.abs(y - cache.y[i]) < MOVE_EPS) return
+    cache.x[i] = x
+    cache.y[i] = y
+    cache.key[i] = src
+    setKey(slot, 'src', src)
+    setKey(slot, 's', imgStyle(x, y, w, h))
+    if (!slot.v) slot.v = true
+  }
 
-    // Static tiles: keep draw order; drop roof details first if the window overflows the pool
-    scratchTiles.length = 0
-    for (let i = 0; i < staticTiles.length; i++) {
-      const t = staticTiles[i]
-      if (t.x < x1 && t.x + t.w > x0 && t.y < y1 && t.y + t.h > y0) scratchTiles.push(t)
-    }
-    const slots = vm.tiles
-    const keepDetails = scratchTiles.length <= slots.length
+  // Box slot: same threshold; `look` is the non-positional part of the style
+  function placeBox(slot, cache, i, x, y, w, h, look) {
+    x = Math.round(x)
+    y = Math.round(y)
+    if (slot.v && cache.key[i] === look && Math.abs(x - cache.x[i]) < MOVE_EPS && Math.abs(y - cache.y[i]) < MOVE_EPS) return
+    cache.x[i] = x
+    cache.y[i] = y
+    cache.key[i] = look
+    setKey(slot, 's', 'left:' + x + 'px;top:' + y + 'px;width:' + Math.round(w) + 'px;height:' + Math.round(h) + 'px;' + look)
+    if (!slot.v) slot.v = true
+  }
+
+  // ---- static layers: circle-culled, order-preserving, nearest-first when a pool overflows
+  function cullLayer(list, slots, cx, cy, isImage) {
     let n = 0
-    for (let i = 0; i < scratchTiles.length && n < slots.length; i++) {
-      const t = scratchTiles[i]
-      if (t.d && !keepDetails) continue
-      setSlot(slots[n], tileStyle(t), true)
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i]
+      if (t.ref && t.ref.broken) continue
+      if (!rectInCircle(t.x, t.y, t.w, t.h, cx, cy, CULL_R)) continue
+      scratchA[n] = i
+      const ncx = cx < t.x ? t.x : cx > t.x + t.w ? t.x + t.w : cx
+      const ncy = cy < t.y ? t.y : cy > t.y + t.h ? t.y + t.h : cy
+      scratchD[n] = (ncx - cx) * (ncx - cx) + (ncy - cy) * (ncy - cy)
       n += 1
     }
-    for (; n < slots.length; n++) setSlot(slots[n], '', false)
-
-    // Props (trees, palms, lamps, traffic lights) - knocked-down props disappear
-    const pslots = vm.props
-    let pn = 0
-    for (let i = 0; i < props.length && pn < pslots.length; i++) {
-      const p = props[i]
-      if (p.broken || p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue
-      setSlot(pslots[pn], propStyle(p), true)
-      pn += 1
+    if (n > slots.length) {
+      // keep the nearest `slots.length` candidates, then restore draw order
+      const idx = []
+      for (let i = 0; i < n; i++) idx.push(i)
+      idx.sort(function (a, b) { return scratchD[a] - scratchD[b] })
+      const keep = idx.slice(0, slots.length).sort(function (a, b) { return a - b })
+      for (let i = 0; i < keep.length; i++) scratchA[i] = scratchA[keep[i]]
+      n = keep.length
     }
-    for (; pn < pslots.length; pn++) setSlot(pslots[pn], '', false)
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i]
+      if (i >= n) {
+        hideSlot(slot)
+        continue
+      }
+      const t = list[scratchA[i]]
+      if (isImage) setKey(slot, 'src', t.src)
+      setKey(slot, 's', t.s)
+      if (!slot.v) slot.v = true
+    }
+  }
 
-    lastCullX = camX
-    lastCullY = camY
+  function cullWorld(vm, px, py) {
+    cullLayer(layers.ground, vm.ground, px, py, false)
+    cullLayer(layers.roads, vm.roads, px, py, false)
+    cullLayer(layers.lanes, vm.lanes, px, py, true)
+    cullLayer(layers.buildings, vm.buildings, px, py, false)
+    cullLayer(layers.roofs, vm.roofs, px, py, true)
+    cullLayer(layers.props, vm.props, px, py, true)
+    lastCullX = px
+    lastCullY = py
     framesSinceCull = 0
   }
 
-  function carView(v, cx, cy, tick, wanted, isPlayer, out) {
-    const ca = Math.cos(v.angle || 0)
-    const sa = Math.sin(v.angle || 0)
-    const horiz = Math.abs(ca) >= Math.abs(sa)
-    const L = Math.round(v.w || 38)
-    const W = Math.round(v.h || 20)
-    const bw = horiz ? L : W
-    const bh = horiz ? W : L
-    const dead = v.hp <= 0
-    const body = dead ? '#2B1D1D' : (v.color || '#C4523E')
-    const target = v.isMissionTarget && !isPlayer
-    out.s = boxStyle(cx - bw * 0.5, cy - bh * 0.5, bw, bh, body, 4, target ? 2 : 1, target ? '#FACC15' : (isPlayer ? '#FEF3C7' : body))
-    const fwd = horiz ? (ca >= 0 ? 1 : -1) : (sa >= 0 ? 1 : -1)
-    const roofLen = Math.round(L * 0.4)
-    const rear = Math.round(L * 0.2)
-    const roofPos = fwd > 0 ? rear : L - rear - roofLen
-    out.rs = horiz
-      ? boxStyle(roofPos, 2, roofLen, W - 6, COL.roof, 0)
-      : boxStyle(2, roofPos, W - 6, roofLen, COL.roof, 0)
-    let lc = ''
-    if (dead) {
-      lc = Math.sin(tick * 28) > 0 ? '#F97316' : '#FDE047'
-    } else if (v.isPolice && (wanted > 0 || v.isRoadblock || isPlayer)) {
-      lc = Math.sin(v.sirenPhase || 0) >= 0 ? '#EF4444' : '#3B82F6'
-    } else if (v.isAmbulance && (v.targetPedId > 0 || isPlayer)) {
-      lc = Math.sin(v.sirenPhase || 0) >= 0 ? '#EF4444' : '#FFFFFF'
+  // ---- dynamic entities: nearest-N inside the round viewport, sticky slot assignment
+  function selectNearest(items, max, cx, cy, skipId) {
+    let n = 0
+    const r2 = ENTITY_R * ENTITY_R
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (!it.active || it.frozen) continue
+      if (skipId !== null && skipId !== undefined && it.id === skipId) continue
+      const dx = it.x - cx
+      const dy = it.y - cy
+      const d = dx * dx + dy * dy
+      if (d > r2) continue
+      let j
+      if (n < max) {
+        j = n
+        n += 1
+      } else if (d < nearD[max - 1]) {
+        j = max - 1
+      } else {
+        continue
+      }
+      while (j > 0 && nearD[j - 1] > d) {
+        nearD[j] = nearD[j - 1]
+        nearI[j] = nearI[j - 1]
+        j -= 1
+      }
+      nearD[j] = d
+      nearI[j] = it
     }
-    out.lv = lc !== ''
-    if (out.lv) {
-      const mid = Math.round(L * 0.5) - 4
-      out.ls = horiz ? boxStyle(mid, 1, 6, W - 4, lc, 0) : boxStyle(1, mid, W - 4, 6, lc, 0)
+    return n
+  }
+
+  // Keep an entity in the same slot while it stays selected; new entities fill freed slots.
+  function stickyAssign(cache, n) {
+    const refs = cache.ref
+    for (let s = 0; s < refs.length; s++) {
+      const r = refs[s]
+      if (!r) continue
+      let still = false
+      for (let i = 0; i < n; i++) {
+        if (nearI[i] === r) {
+          still = true
+          nearI[i] = null
+          break
+        }
+      }
+      if (!still) refs[s] = null
+    }
+    for (let i = 0; i < n; i++) {
+      const e = nearI[i]
+      if (!e) continue
+      for (let s = 0; s < refs.length; s++) {
+        if (!refs[s]) {
+          refs[s] = e
+          break
+        }
+      }
     }
   }
 
-  function syncEntities(vm, state, camX, camY) {
+  function syncEntities(vm, state) {
     const pools = state.pools
     if (!pools) return
-    const x0 = camX - ENTITY_MARGIN
-    const y0 = camY - ENTITY_MARGIN
-    const x1 = camX + VIEW + ENTITY_MARGIN
-    const y1 = camY + VIEW + ENTITY_MARGIN
     const px = state.px
     const py = state.py
-    const tick = state.tickTime || 0
 
     // Pickups
-    let n = selectNearest(pools.pickups.items, nearI, nearD, vm.pickups.length, px, py, x0, y0, x1, y1, null)
+    let c = caches.pickups
+    stickyAssign(c, selectNearest(pools.pickups.items, vm.pickups.length, px, py, null))
     for (let i = 0; i < vm.pickups.length; i++) {
-      if (i >= n) { setSlot(vm.pickups[i], '', false); continue }
-      const pk = nearI[i]
-      let s
-      if (pk.kind === 'CASH') s = boxStyle(pk.x - 8, pk.y - 5, 16, 10, '#22C55E', 2, 1, '#BBF7D0')
-      else if (pk.kind === 'WEAPON') s = boxStyle(pk.x - 8, pk.y - 8, 16, 16, '#0F172A', 8, 2, '#38BDF8')
-      else if (pk.kind === 'CRATE') s = boxStyle(pk.x - 9, pk.y - 9, 18, 18, '#F59E0B', 2, 2, '#78350F')
-      else s = boxStyle(pk.x - 7, pk.y - 7, 14, 14, '#F8FAFC', 2, 2, '#EF4444')
-      setSlot(vm.pickups[i], s, true)
+      const pk = c.ref[i]
+      if (!pk) { hideSlot(vm.pickups[i]); continue }
+      const sp = PICKUP_SPRITES[pk.kind] || PICKUP_SPRITES.MEDKIT
+      placeImage(vm.pickups[i], c, i, pk.x - sp.w * 0.5, pk.y - sp.h * 0.5, sp.w, sp.h, sp.src)
     }
 
-    // Pedestrians (standing + downed)
-    n = selectNearest(pools.peds.items, nearI, nearD, vm.peds.length, px, py, x0, y0, x1, y1, null)
+    // Pedestrians (one sprite each)
+    c = caches.peds
+    stickyAssign(c, selectNearest(pools.peds.items, vm.peds.length, px, py, null))
     for (let i = 0; i < vm.peds.length; i++) {
-      if (i >= n) { setSlot(vm.peds[i], '', false); continue }
-      const p = nearI[i]
-      const down = p.downTimer > 0 || p.knockdownTimer > 0
-      let s
-      if (down) {
-        const fatal = p.downTimer > 0 && p.downCause === 'FATAL'
-        s = fatal
-          ? boxStyle(p.x - 8, p.y - 8, 16, 16, 'rgba(153,27,27,0.75)', 8, 1, 'rgba(153,27,27,0.75)')
-          : boxStyle(p.x - 7, p.y - 7, 14, 14, p.color, 7, 2, '#FACC15')
-      } else {
-        const boss = p.role === 'BOSS'
-        const d = boss ? 16 : 12
-        let ring = ''
-        if (p.role === 'ENEMY') ring = '#EF4444'
-        else if (boss) ring = '#A855F7'
-        else if (p.role === 'PARAMEDIC') ring = '#4ADE80'
-        else if (p.fightTargetId) ring = '#FACC15'
-        s = boxStyle(p.x - d * 0.5, p.y - d * 0.5, d, d, p.color, d * 0.5, ring ? 2 : 1, ring || (p.hairColor || '#1E293B'))
-      }
-      setSlot(vm.peds[i], s, true)
+      const p = c.ref[i]
+      if (!p) { hideSlot(vm.peds[i]); continue }
+      placeImage(vm.peds[i], c, i, p.x - 9, p.y - 9, 18, 18, pedSprite(p))
     }
 
-    // Traffic / parked / police cars (player's own car is drawn in screen space)
-    n = selectNearest(pools.vehicles.items, nearI, nearD, vm.cars.length, px, py, x0 - 20, y0 - 20, x1 + 20, y1 + 20, state.playerCarId)
+    // Cars (one sprite each; the player's own car is drawn in screen space)
+    c = caches.cars
+    stickyAssign(c, selectNearest(pools.vehicles.items, vm.cars.length, px, py, state.playerCarId))
     for (let i = 0; i < vm.cars.length; i++) {
-      const slot = vm.cars[i]
-      if (i >= n) { setSlot(slot, '', false); continue }
-      carView(nearI[i], nearI[i].x, nearI[i].y, tick, state.wantedStars, false, carScratch)
-      setKey(slot, 'rs', carScratch.rs)
-      if (carScratch.lv) setKey(slot, 'ls', carScratch.ls)
-      setKey(slot, 'lv', carScratch.lv)
-      setSlot(slot, carScratch.s, true)
+      const v = c.ref[i]
+      if (!v) { hideSlot(vm.cars[i]); continue }
+      carSprite(v, state.wantedStars, false, spr)
+      placeImage(vm.cars[i], c, i, v.x - spr.w * 0.5, v.y - spr.h * 0.5, spr.w, spr.h, spr.src)
     }
 
-    // Bullets
-    n = selectNearest(pools.bullets.items, nearI, nearD, vm.bullets.length, px, py, x0, y0, x1, y1, null)
+    // Bullets (tiny boxes)
+    c = caches.bullets
+    stickyAssign(c, selectNearest(pools.bullets.items, vm.bullets.length, px, py, null))
     for (let i = 0; i < vm.bullets.length; i++) {
-      if (i >= n) { setSlot(vm.bullets[i], '', false); continue }
-      const b = nearI[i]
-      setSlot(vm.bullets[i], boxStyle(b.x - 2, b.y - 2, 4, 4, b.fromPlayer ? '#FDE047' : '#FB7185', 0), true)
+      const b = c.ref[i]
+      if (!b) { hideSlot(vm.bullets[i]); continue }
+      placeBox(vm.bullets[i], c, i, b.x - 2, b.y - 2, 4, 4, b.fromPlayer ? 'background-color:#FDE047;' : 'background-color:#FB7185;')
     }
 
-    // Explosions
-    n = selectNearest(pools.explosions.items, nearI, nearD, vm.fx.length, px, py, x0 - 80, y0 - 80, x1 + 80, y1 + 80, null)
+    // Explosions (round boxes, radius bucketed to 6px so they do not restyle every frame)
+    c = caches.fx
+    stickyAssign(c, selectNearest(pools.explosions.items, vm.fx.length, px, py, null))
     for (let i = 0; i < vm.fx.length; i++) {
-      if (i >= n) { setSlot(vm.fx[i], '', false); continue }
-      const ex = nearI[i]
-      const r = Math.max(4, Math.round(ex.radius))
-      setSlot(vm.fx[i], boxStyle(ex.x - r, ex.y - r, r * 2, r * 2, 'rgba(249,115,22,0.72)', r, 3, 'rgba(254,240,138,0.9)'), true)
+      const ex = c.ref[i]
+      if (!ex) { hideSlot(vm.fx[i]); continue }
+      const r = Math.max(6, Math.round(ex.radius / 6) * 6)
+      placeBox(vm.fx[i], c, i, ex.x - r, ex.y - r, r * 2, r * 2,
+        'background-color:rgba(249,115,22,0.75);border-width:3px;border-color:rgba(254,240,138,0.9);border-radius:' + r + 'px;')
     }
   }
 
@@ -551,15 +671,16 @@ export function createDomRenderer(map) {
     return nextM ? nextM.startPos : null
   }
 
-  function syncMissionMarker(vm, state, camX, camY) {
+  function syncMissionMarker(vm, state) {
     const t = missionTarget(state)
     const mark = vm.missionMark
-    if (!t || t.x < camX - 40 || t.x > camX + VIEW + 40 || t.y < camY - 40 || t.y > camY + VIEW + 40) {
-      setSlot(mark, '', false)
+    if (!t || !rectInCircle(t.x - 22, t.y - 22, 44, 44, state.px, state.py, CULL_R)) {
+      hideSlot(mark)
       return
     }
     const col = state.activeMission ? '#4ADE80' : '#FACC15'
-    setSlot(mark, boxStyle(t.x - 22, t.y - 22, 44, 44, col + '44', 22, 3, col), true)
+    setKey(mark, 's', boxStyle(t.x - 22, t.y - 22, 44, 44, col + '44', 22, 3, col))
+    if (!mark.v) mark.v = true
   }
 
   function findPlayerCar(state) {
@@ -573,69 +694,74 @@ export function createDomRenderer(map) {
 
   function syncPlayer(vm, state, car) {
     const pl = vm.player
-    const tick = state.tickTime || 0
     if (car) {
-      carView(car, CENTER, CENTER, tick, state.wantedStars, true, carScratch)
-      setKey(pl, 'carS', carScratch.s)
-      setKey(pl, 'carRs', carScratch.rs)
-      if (carScratch.lv) setKey(pl, 'carLs', carScratch.ls)
-      setKey(pl, 'carLv', carScratch.lv)
+      carSprite(car, state.wantedStars, true, spr)
+      setKey(pl, 'carSrc', spr.src)
+      setKey(pl, 'carS', imgStyle(Math.round(CENTER - spr.w * 0.5), Math.round(CENTER - spr.h * 0.5), spr.w, spr.h))
       setKey(pl, 'carV', true)
       setKey(pl, 'footV', false)
     } else {
       setKey(pl, 'carV', false)
+      setKey(pl, 'footSrc', SPR + 'ped_player_' + dirOf(state.pAngle) + '.png')
+      setKey(pl, 'footS', imgStyle(CENTER - 9, CENTER - 9, 18, 18))
       setKey(pl, 'footV', true)
-      const stunned = state.playerStunTimer > 0
-      setKey(pl, 'footS', boxStyle(CENTER - 9, CENTER - 9, 18, 18, '#F59E0B', 9, 2, stunned ? '#FACC15' : '#78350F'))
-      const a = state.pAngle || 0
-      setKey(pl, 'dotS', boxStyle(CENTER + Math.cos(a) * 6 - 3.5, CENTER + Math.sin(a) * 6 - 3.5, 7, 7, '#1E293B', 3, 1, '#1E293B'))
     }
-    const a = car ? (car.angle || 0) : (state.pAngle || 0)
     const flash = state.muzzleFlash > 0
     const swing = !car && state.meleeSwing > 0.05
     if (flash || swing) {
-      const reach = car ? (car.w || 38) * 0.5 + 8 : 16
+      const a = car ? (car.angle || 0) : (state.pAngle || 0)
+      const reach = car ? (car.w || 38) * 0.5 + 8 : 15
       setKey(pl, 'flashS', boxStyle(CENTER + Math.cos(a) * reach - 5, CENTER + Math.sin(a) * reach - 5, 10, 10, flash ? '#FDE047' : '#F8FAFC', 5, 2, flash ? '#F97316' : '#CBD5E1'))
     }
     setKey(pl, 'flashV', flash || swing)
   }
 
-  function syncHud(vm, state, car) {
+  // Joystick + damage flash: per frame (direct input feedback, toggles only)
+  function syncFastHud(vm, state) {
+    const hud = vm.hud
+    const dmg = state.damageFlash > 0
+    setKey(hud, 'dmgV', dmg)
+    if (dmg) setKey(hud, 'dmgS', 'background-color:rgba(239,68,68,0.32);')
+    const joy = !!state.isDragging
+    setKey(hud, 'joyV', joy)
+    if (joy) {
+      const bx = Math.round(state.touchStartX)
+      const by = Math.round(state.touchStartY)
+      setKey(hud, 'joyRingS', boxStyle(bx - 44, by - 44, 88, 88, 'rgba(255,255,255,0.10)', 44, 2, 'rgba(255,255,255,0.30)'))
+      setKey(hud, 'joyKnobS', boxStyle(bx + Math.round(state.joyX * 42) - 16, by + Math.round(state.joyY * 42) - 16, 32, 32, 'rgba(245,158,11,0.55)', 16, 2, 'rgba(250,204,21,0.85)'))
+    }
+  }
+
+  // Everything else on the HUD: ~3 Hz
+  function syncSlowHud(vm, state, car) {
     const hud = vm.hud
     const tick = state.tickTime || 0
 
-    if (!lastLighting || frame % LIGHT_EVERY === 0) {
-      lastLighting = computeLighting(state.timeOfDay)
-      setKey(hud, 'tintV', lastLighting.tint !== '')
-      if (lastLighting.tint) setKey(hud, 'tintS', 'background-color:' + lastLighting.tint + ';')
-      setKey(hud, 'clock', lastLighting.clock)
-    }
+    const lighting = computeLighting(state.timeOfDay)
+    setKey(hud, 'tintV', lighting.tint !== '')
+    if (lighting.tint) setKey(hud, 'tintS', 'background-color:' + lighting.tint + ';')
+    setKey(hud, 'clock', lighting.clock)
 
-    const dmg = state.damageFlash > 0
-    setKey(hud, 'dmgV', dmg)
-    if (dmg) setKey(hud, 'dmgS', 'background-color:rgba(239,68,68,' + Math.min(0.42, state.damageFlash * 1.6).toFixed(2) + ');')
-
-    // Wanted stars (flash while the escape cooldown runs)
     const cooling = state.wantedStars > 0 && state.escapeTimer > 2.5
     const flashOff = cooling && Math.sin(tick * 11) > 0
     for (let i = 0; i < vm.stars.length; i++) {
       const on = i < state.wantedStars
       const col = on ? (flashOff ? '#78350F' : '#FACC15') : 'rgba(148,163,184,0.30)'
-      setSlot(vm.stars[i], boxStyle(177 + i * 24, 40, 14, 14, col, 7, 1, on ? '#0B0D10' : col), true)
+      setKey(vm.stars[i], 's', boxStyle(177 + i * 24, 40, 14, 14, col, 7, 1, on ? '#0B0D10' : col))
+      if (!vm.stars[i].v) vm.stars[i].v = true
     }
 
     setKey(hud, 'cash', '$' + state.pCash)
     const hp = Math.max(0, Math.min(100, state.pHealth || 0))
     const ar = Math.max(0, Math.min(100, state.pArmor || 0))
-    setKey(hud, 'hpS', boxStyle(163, 92, Math.max(1, 66 * hp / 100), 6, hp > 30 ? '#22C55E' : '#EF4444', 0))
-    setKey(hud, 'arS', boxStyle(237, 92, Math.max(1, 66 * ar / 100), 6, ar > 0 ? '#38BDF8' : 'rgba(0,0,0,0)', 0))
+    setKey(hud, 'hpS', boxStyle(163, 92, Math.max(1, Math.round(66 * hp / 100)), 6, hp > 30 ? '#22C55E' : '#EF4444', 0))
+    setKey(hud, 'arS', boxStyle(237, 92, Math.max(1, Math.round(66 * ar / 100)), 6, ar > 0 ? '#38BDF8' : 'rgba(0,0,0,0)', 0))
 
-    // Status line: burning car > toast > mission objective
     let status = ''
     let statusCol = '#4ADE80'
     if (car && car.hp <= 0 && car.fireTimer > 0) {
       status = 'FIRE! BAIL OUT ' + car.fireTimer.toFixed(1) + 's'
-      statusCol = Math.sin(tick * 18) > 0 ? '#FEF08A' : '#F87171'
+      statusCol = '#FEF08A'
     } else if (state.toast) {
       status = state.toast.text
       statusCol = state.toast.color || '#FACC15'
@@ -659,7 +785,6 @@ export function createDomRenderer(map) {
     setKey(hud, 'ctxV', !!prompt)
     if (prompt) setKey(hud, 'ctxLabel', prompt.label)
 
-    // Off-screen mission beacon orbiting the player
     const t = missionTarget(state)
     let arrowV = false
     if (t) {
@@ -667,7 +792,7 @@ export function createDomRenderer(map) {
       const dy = t.y - state.py
       if (dx * dx + dy * dy > 165 * 165) {
         const ang = Math.atan2(dy, dx)
-        setKey(hud, 'arrowS', boxStyle(CENTER + Math.cos(ang) * 74 - 6, CENTER + Math.sin(ang) * 74 - 6, 12, 12, state.activeMission ? '#4ADE80' : '#FACC15', 6, 2, '#0B0D10'))
+        setKey(hud, 'arrowS', boxStyle(CENTER + Math.round(Math.cos(ang) * 74) - 6, CENTER + Math.round(Math.sin(ang) * 74) - 6, 12, 12, state.activeMission ? '#4ADE80' : '#FACC15', 6, 2, '#0B0D10'))
         arrowV = true
       }
     }
@@ -675,87 +800,24 @@ export function createDomRenderer(map) {
 
     const bust = state.bustProgress > 0.05
     setKey(hud, 'bustV', bust)
-    if (bust) setKey(hud, 'bustS', boxStyle(193, 270, Math.max(2, 80 * Math.min(1, state.bustProgress / 1.35)), 6, '#EF4444', 0))
+    if (bust) setKey(hud, 'bustS', boxStyle(193, 270, Math.max(2, Math.round(80 * Math.min(1, state.bustProgress / 1.35))), 6, '#EF4444', 0))
 
-    const joy = !!state.isDragging
-    setKey(hud, 'joyV', joy)
-    if (joy) {
-      const bx = state.touchStartX
-      const by = state.touchStartY
-      setKey(hud, 'joyRingS', boxStyle(bx - 44, by - 44, 88, 88, 'rgba(255,255,255,0.10)', 44, 2, 'rgba(255,255,255,0.30)'))
-      setKey(hud, 'joyKnobS', boxStyle(bx + state.joyX * 42 - 16, by + state.joyY * 42 - 16, 32, 32, 'rgba(245,158,11,0.55)', 16, 2, 'rgba(250,204,21,0.85)'))
-    }
+    syncRadar(vm, state)
   }
 
+  // Radar: district background + max 6 blips (mission star first, then POIs, then police/EMS)
   function syncRadar(vm, state) {
-    const map = state.map
     const hud = vm.hud
     const sc = RADAR.scale
     const px = state.px
     const py = state.py
-    setKey(hud, 'radarS', boxStyle(RADAR.x, RADAR.y, RADAR.size, RADAR.size, districtFill(map, px, py), RADAR.size * 0.5, RADAR.border, '#0B0D10'))
+    setKey(hud, 'radarS', boxStyle(RADAR.x, RADAR.y, RADAR.size, RADAR.size, districtFill(state.map, px, py), RADAR.size * 0.5, RADAR.border, '#0B0D10'))
 
-    // Roads clipped to the radar circle with exact chord math (no overflow clipping needed)
-    const spanMin = getRoadCenterAt(RING_MIN_IDX)
-    const spanMax = getRoadCenterAt(RING_MAX_IDX)
-    const roads = vm.radarRoads
-    let n = 0
-    for (let g = RING_MIN_IDX; g <= RING_MAX_IDX && n < roads.length; g++) {
-      const blvd = isBoulevardIndex(g)
-      const w = blvd ? 4 : 2
-      const col = blvd ? '#CA8A04' : '#1E293B'
-      const c = getRoadCenterAt(g)
-      const dx = (c - px) * sc
-      if (Math.abs(dx) < RADAR_R - 1) {
-        const hc = Math.sqrt(RADAR_R * RADAR_R - dx * dx)
-        const y1 = Math.max(-hc, (spanMin - py) * sc)
-        const y2 = Math.min(hc, (spanMax - py) * sc)
-        if (y2 - y1 > 1 && n < roads.length) {
-          setSlot(roads[n], boxStyle(RADAR_C + dx - w * 0.5, RADAR_C + y1, w, y2 - y1, col, 0), true)
-          n += 1
-        }
-      }
-      const dy = (c - py) * sc
-      if (Math.abs(dy) < RADAR_R - 1 && n < roads.length) {
-        const hc = Math.sqrt(RADAR_R * RADAR_R - dy * dy)
-        const x1 = Math.max(-hc, (spanMin - px) * sc)
-        const x2 = Math.min(hc, (spanMax - px) * sc)
-        if (x2 - x1 > 1) {
-          setSlot(roads[n], boxStyle(RADAR_C + x1, RADAR_C + dy - w * 0.5, x2 - x1, w, col, 0), true)
-          n += 1
-        }
-      }
-    }
-    for (; n < roads.length; n++) setSlot(roads[n], '', false)
-
-    // Blips: POIs, emergency vehicles, mission star
     const blips = vm.radarBlips
     let b = 0
     const lim = (RADAR_R - 5) * (RADAR_R - 5)
-    const pois = map.pois || []
-    for (let i = 0; i < pois.length && b < blips.length - 1; i++) {
-      const dx = (pois[i].x - px) * sc
-      const dy = (pois[i].y - py) * sc
-      if (dx * dx + dy * dy > lim) continue
-      setSlot(blips[b], boxStyle(RADAR_C + dx - 4, RADAR_C + dy - 4, 8, 8, pois[i].color, 1, 1, '#FFFFFF'), true)
-      b += 1
-    }
-    if (state.pools) {
-      const cars = state.pools.vehicles.items
-      const flash = Math.sin((state.tickTime || 0) * 14) > 0
-      for (let i = 0; i < cars.length && b < blips.length - 1; i++) {
-        const v = cars[i]
-        if (!v.active || (!v.isPolice && !v.isAmbulance)) continue
-        const dx = (v.x - px) * sc
-        const dy = (v.y - py) * sc
-        if (dx * dx + dy * dy > lim) continue
-        const col = v.isPolice ? (flash ? '#EF4444' : '#3B82F6') : (flash ? '#EF4444' : '#FFFFFF')
-        setSlot(blips[b], boxStyle(RADAR_C + dx - 3, RADAR_C + dy - 3, 6, 6, col, 3, 1, col), true)
-        b += 1
-      }
-    }
     const t = missionTarget(state)
-    if (t && b < blips.length) {
+    if (t) {
       let mdx = (t.x - px) * sc
       let mdy = (t.y - py) * sc
       const md = Math.sqrt(mdx * mdx + mdy * mdy)
@@ -763,47 +825,82 @@ export function createDomRenderer(map) {
         mdx = (mdx / md) * (RADAR_R - 5)
         mdy = (mdy / md) * (RADAR_R - 5)
       }
-      const col = state.activeMission ? '#4ADE80' : '#FACC15'
-      setSlot(blips[b], boxStyle(RADAR_C + mdx - 5, RADAR_C + mdy - 5, 10, 10, col, 5, 2, '#0B0D10'), true)
+      setKey(blips[b], 's', boxStyle(Math.round(RADAR_C + mdx - 5), Math.round(RADAR_C + mdy - 5), 10, 10, state.activeMission ? '#4ADE80' : '#FACC15', 5, 2, '#0B0D10'))
+      if (!blips[b].v) blips[b].v = true
       b += 1
     }
-    for (; b < blips.length; b++) setSlot(blips[b], '', false)
+    const pois = state.map.pois || []
+    for (let i = 0; i < pois.length && b < blips.length; i++) {
+      const dx = (pois[i].x - px) * sc
+      const dy = (pois[i].y - py) * sc
+      if (dx * dx + dy * dy > lim) continue
+      setKey(blips[b], 's', boxStyle(Math.round(RADAR_C + dx - 4), Math.round(RADAR_C + dy - 4), 8, 8, pois[i].color, 1, 1, '#FFFFFF'))
+      if (!blips[b].v) blips[b].v = true
+      b += 1
+    }
+    if (state.pools) {
+      const cars = state.pools.vehicles.items
+      for (let i = 0; i < cars.length && b < blips.length; i++) {
+        const v = cars[i]
+        if (!v.active || (!v.isPolice && !v.isAmbulance)) continue
+        const dx = (v.x - px) * sc
+        const dy = (v.y - py) * sc
+        if (dx * dx + dy * dy > lim) continue
+        const col = v.isPolice ? '#3B82F6' : '#FFFFFF'
+        setKey(blips[b], 's', boxStyle(Math.round(RADAR_C + dx - 3), Math.round(RADAR_C + dy - 3), 6, 6, col, 3, 1, '#EF4444'))
+        if (!blips[b].v) blips[b].v = true
+        b += 1
+      }
+    }
+    for (; b < blips.length; b++) hideSlot(blips[b])
 
     const a = state.pAngle || 0
-    setKey(hud, 'radarDirS', boxStyle(RADAR_C + Math.cos(a) * 6 - 2, RADAR_C + Math.sin(a) * 6 - 2, 4, 4, '#0B0D10', 2, 1, '#0B0D10'))
+    setKey(hud, 'radarDirS', boxStyle(Math.round(RADAR_C + Math.cos(a) * 6 - 2), Math.round(RADAR_C + Math.sin(a) * 6 - 2), 4, 4, '#0B0D10', 2, 1, '#0B0D10'))
   }
 
   function syncMap(vm, state) {
     const s = MAP_PANEL.size / state.map.worldSize
     const mv = vm.mapv
-    setKey(mv, 'playerS', boxStyle(state.px * s - 5, state.py * s - 5, 10, 10, '#FFFFFF', 5, 2, '#0B0D10'))
+    setKey(mv, 'playerS', boxStyle(Math.round(state.px * s) - 5, Math.round(state.py * s) - 5, 10, 10, '#FFFFFF', 5, 2, '#0B0D10'))
     const t = missionTarget(state)
     setKey(mv, 'starV', !!t)
-    if (t) setKey(mv, 'starS', boxStyle(t.x * s - 6, t.y * s - 6, 12, 12, state.activeMission ? '#4ADE80' : '#FACC15', 6, 2, '#0B0D10'))
+    if (t) setKey(mv, 'starS', boxStyle(Math.round(t.x * s) - 6, Math.round(t.y * s) - 6, 12, 12, state.activeMission ? '#4ADE80' : '#FACC15', 6, 2, '#0B0D10'))
   }
 
-  // Main per-frame entry: `vm` is the Vela page view-model (reactive private data).
-  function sync(vm, state) {
+  // Main per-frame entry: `vm` is the Vela page view-model, `now` = Date.now()
+  function sync(vm, state, now) {
     if (!state || !state.map) return
     frame += 1
     framesSinceCull += 1
-    const camX = Math.round(state.px - CENTER)
-    const camY = Math.round(state.py - CENTER)
-    setKey(vm, 'worldStyle', 'left:' + (-camX) + 'px;top:' + (-camY) + 'px;')
+    const px = state.px
+    const py = state.py
 
-    const dxc = camX - lastCullX
-    const dyc = camY - lastCullY
+    // World container: integer offset, skip sub-2px moves
+    const camX = Math.round(px - CENTER)
+    const camY = Math.round(py - CENTER)
+    if (Math.abs(camX - worldX) >= MOVE_EPS || Math.abs(camY - worldY) >= MOVE_EPS) {
+      worldX = camX
+      worldY = camY
+      setKey(vm, 'worldStyle', 'left:' + (-camX) + 'px;top:' + (-camY) + 'px;')
+    }
+
+    const dxc = px - lastCullX
+    const dyc = py - lastCullY
     if (dxc * dxc + dyc * dyc > RECULL_DIST * RECULL_DIST || framesSinceCull >= RECULL_FRAMES) {
-      cullWorld(vm, camX, camY)
+      cullWorld(vm, px, py)
     }
 
     const car = findPlayerCar(state)
-    syncEntities(vm, state, camX, camY)
-    syncMissionMarker(vm, state, camX, camY)
+    syncEntities(vm, state)
     syncPlayer(vm, state, car)
-    syncHud(vm, state, car)
-    if (frame % RADAR_EVERY === 0 || frame < 3) syncRadar(vm, state)
-    if (state.mode === 'MAP') syncMap(vm, state)
+    syncFastHud(vm, state)
+    const t = now || 0
+    if (t - lastHudAt >= HUD_MS || frame < 3) {
+      lastHudAt = t
+      syncMissionMarker(vm, state)
+      syncSlowHud(vm, state, car)
+      if (state.mode === 'MAP') syncMap(vm, state)
+    }
   }
 
   return {
@@ -815,11 +912,4 @@ export function createDomRenderer(map) {
   }
 }
 
-// HUD hit-zones are owned by the engine; re-exported so the template layout stays in sync.
-export const HUD_LAYOUT = {
-  weapon: HUD_BTN_WEAPON,
-  map: HUD_BTN_MAP,
-  context: HUD_BTN_CONTEXT,
-  radar: RADAR,
-  mapPanel: MAP_PANEL
-}
+export const VIEWPORT = VIEW

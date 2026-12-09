@@ -1,29 +1,28 @@
 <template>
   <div class="watch-root">
     <!-- ================= WORLD LAYER =================
-         One 4800x4800 container shifted by -camera (worldStyle). Every child uses world coordinates
-         and comes from a FIXED-SIZE pool bound with `for`, so the node count never grows. -->
+         One 4800x4800 container shifted by -camera (worldStyle, integer px, >=2px steps).
+         Children use world coordinates and come from tiny FIXED pools (24 map tiles total):
+         ground/roads/buildings are single <div> blocks; lanes, roof details, palms, pickups,
+         NPCs and cars are single native-size <image> sprites (no scaling, no stacking). -->
     <div class="world" style="{{ worldStyle }}">
-      <div class="px" for="{{ tiles }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+      <div class="px" for="{{ ground }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+      <div class="px" for="{{ roads }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+      <image class="px" for="{{ lanes }}" tid="k" src="{{ $item.src }}" style="{{ $item.s }}" show="{{ $item.v }}"></image>
+      <div class="px" for="{{ buildings }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+      <image class="px" for="{{ roofs }}" tid="k" src="{{ $item.src }}" style="{{ $item.s }}" show="{{ $item.v }}"></image>
       <div class="px" style="{{ missionMark.s }}" show="{{ missionMark.v }}"></div>
-      <div class="px" for="{{ props }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
-      <div class="px" for="{{ pickups }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
-      <div class="px" for="{{ peds }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
-      <div class="px" for="{{ cars }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}">
-        <div class="px" style="{{ $item.rs }}"></div>
-        <div class="px" style="{{ $item.ls }}" show="{{ $item.lv }}"></div>
-      </div>
+      <image class="px" for="{{ pickups }}" tid="k" src="{{ $item.src }}" style="{{ $item.s }}" show="{{ $item.v }}"></image>
+      <image class="px" for="{{ peds }}" tid="k" src="{{ $item.src }}" style="{{ $item.s }}" show="{{ $item.v }}"></image>
+      <image class="px" for="{{ cars }}" tid="k" src="{{ $item.src }}" style="{{ $item.s }}" show="{{ $item.v }}"></image>
+      <image class="px" for="{{ props }}" tid="k" src="{{ $item.src }}" style="{{ $item.s }}" show="{{ $item.v }}"></image>
       <div class="px" for="{{ bullets }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
       <div class="px" for="{{ fx }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
     </div>
 
     <!-- ================= PLAYER (fixed at screen centre 233,233) ================= -->
-    <div class="px" style="{{ player.carS }}" show="{{ player.carV }}">
-      <div class="px" style="{{ player.carRs }}"></div>
-      <div class="px" style="{{ player.carLs }}" show="{{ player.carLv }}"></div>
-    </div>
-    <div class="px" style="{{ player.footS }}" show="{{ player.footV }}"></div>
-    <div class="px" style="{{ player.dotS }}" show="{{ player.footV }}"></div>
+    <image class="px" src="{{ player.carSrc }}" style="{{ player.carS }}" show="{{ player.carV }}"></image>
+    <image class="px" src="{{ player.footSrc }}" style="{{ player.footS }}" show="{{ player.footV }}"></image>
     <div class="px" style="{{ player.flashS }}" show="{{ player.flashV }}"></div>
 
     <!-- ================= AMBIENT OVERLAYS (day/night tint, damage flash) ================= -->
@@ -55,7 +54,6 @@
       </div>
 
       <div class="px" style="{{ hud.radarS }}">
-        <div class="px" for="{{ radarRoads }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
         <div class="px" for="{{ radarBlips }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
         <div class="radar-player"></div>
         <div class="px" style="{{ hud.radarDirS }}"></div>
@@ -167,7 +165,7 @@
   top: 0px;
   width: 4800px;
   height: 4800px;
-  background-color: #0a2e4d;
+  background-color: #7c8189;
 }
 
 .px {
@@ -578,25 +576,29 @@ import {
   createDomRenderer
 } from '../../game/domView.js'
 
-const FRAME_MS = 33
+const FRAME_MS = 55 // ~18 FPS steady: leaves the LVGL compositor headroom on the Watch S5 MCU
 const IDLE_RENDER_EVERY = 6 // frames between redraws while an overlay pauses the game
+const DEFAULT_SPRITE = '/common/sprites/pk_cash.png'
 
 export default {
   private: {
-    // ---- Native DOM renderer view-model (fixed pools, see src/game/domView.js) ----
+    // ---- Native sprite renderer view-model (fixed pools, see src/game/domView.js) ----
     worldStyle: 'left:0px;top:0px;',
-    tiles: makeSlots(POOL_SIZES.tiles),
-    props: makeSlots(POOL_SIZES.props),
-    pickups: makeSlots(POOL_SIZES.pickups),
-    peds: makeSlots(POOL_SIZES.peds),
-    cars: makeSlots(POOL_SIZES.cars, { rs: '', ls: '', lv: false }),
+    ground: makeSlots(POOL_SIZES.ground),
+    roads: makeSlots(POOL_SIZES.roads),
+    lanes: makeSlots(POOL_SIZES.lanes, { src: DEFAULT_SPRITE }),
+    buildings: makeSlots(POOL_SIZES.buildings),
+    roofs: makeSlots(POOL_SIZES.roofs, { src: DEFAULT_SPRITE }),
+    props: makeSlots(POOL_SIZES.props, { src: DEFAULT_SPRITE }),
+    pickups: makeSlots(POOL_SIZES.pickups, { src: DEFAULT_SPRITE }),
+    peds: makeSlots(POOL_SIZES.peds, { src: DEFAULT_SPRITE }),
+    cars: makeSlots(POOL_SIZES.cars, { src: DEFAULT_SPRITE }),
     bullets: makeSlots(POOL_SIZES.bullets),
     fx: makeSlots(POOL_SIZES.fx),
     missionMark: { s: '', v: false },
     player: createPlayerView(),
     hud: createHudView(),
     stars: makeSlots(POOL_SIZES.stars),
-    radarRoads: makeSlots(POOL_SIZES.radarRoads),
     radarBlips: makeSlots(POOL_SIZES.radarBlips),
     mapTiles: [],
     mapv: createMapView(),
@@ -662,6 +664,7 @@ export default {
   _bootEngine() {
     try {
       this._engine = createVelaGameEngine({
+        lowFx: true, // no particle / skid simulation: the native renderer does not draw them
         onStateChange: (snap) => {
           this._syncUi(snap)
         },
@@ -686,7 +689,7 @@ export default {
 
   _renderFrame() {
     if (!this._dom || !this._engine) return
-    this._dom.sync(this, this._engine.state)
+    this._dom.sync(this, this._engine.state, Date.now())
   },
 
   _tick() {
