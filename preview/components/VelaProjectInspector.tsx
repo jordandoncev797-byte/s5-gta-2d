@@ -2,16 +2,35 @@ import React, { useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
 
 import workflowYml from '../../.github/workflows/build.yml?raw';
-import velaPkgJson from '../../vela-app/package.json?raw';
-import velaManifestJson from '../../vela-app/src/manifest.json?raw';
-import velaAppUx from '../../vela-app/src/app.ux?raw';
-import velaIndexUx from '../../vela-app/src/pages/index/index.ux?raw';
-import velaMapJs from '../../vela-app/src/game/map.js?raw';
-import velaEntitiesJs from '../../vela-app/src/game/entities.js?raw';
-import velaMissionsJs from '../../vela-app/src/game/missions.js?raw';
-import velaEngineJs from '../../vela-app/src/game/engine.js?raw';
-import velaRendererJs from '../../vela-app/src/game/renderer.js?raw';
-import velaSaveJs from '../../vela-app/src/game/save.js?raw';
+import velaManifestJson from '../../src/manifest.json?raw';
+import velaAppUx from '../../src/app.ux?raw';
+import velaIndexUx from '../../src/pages/index/index.ux?raw';
+import velaMapJs from '../../src/game/map.js?raw';
+import velaSpritesJs from '../../src/game/sprites.js?raw';
+import velaEntitiesJs from '../../src/game/entities.js?raw';
+import velaMissionsJs from '../../src/game/missions.js?raw';
+import velaEngineJs from '../../src/game/engine.js?raw';
+import velaRendererJs from '../../src/game/renderer.js?raw';
+import velaSaveJs from '../../src/game/save.js?raw';
+
+const VELA_PACKAGE_JSON = JSON.stringify(
+  {
+    name: 'vela-vice-watch-s5',
+    version: '2.0.0',
+    description:
+      'Lightweight 2D top-down classic GTA-style action game for Xiaomi Watch S5 (466x466 circular AMOLED, Xiaomi Vela OS)',
+    scripts: {
+      build: 'aiot build',
+      release: 'aiot release',
+      watch: 'aiot watch',
+    },
+    devDependencies: {
+      'aiot-toolkit': 'latest',
+    },
+  },
+  null,
+  2,
+) + '\n';
 
 export interface VelaProjectFile {
   id: string;
@@ -22,16 +41,17 @@ export interface VelaProjectFile {
 
 export const VELA_PROJECT_FILES: VelaProjectFile[] = [
   { id: 'build-yml', label: 'build.yml', repoPath: '.github/workflows/build.yml', content: workflowYml },
-  { id: 'index-ux', label: 'index.ux', repoPath: 'vela-app/src/pages/index/index.ux', content: velaIndexUx },
-  { id: 'manifest', label: 'manifest.json', repoPath: 'vela-app/src/manifest.json', content: velaManifestJson },
-  { id: 'map-js', label: 'map.js', repoPath: 'vela-app/src/game/map.js', content: velaMapJs },
-  { id: 'entities-js', label: 'entities.js', repoPath: 'vela-app/src/game/entities.js', content: velaEntitiesJs },
-  { id: 'missions-js', label: 'missions.js', repoPath: 'vela-app/src/game/missions.js', content: velaMissionsJs },
-  { id: 'engine-js', label: 'engine.js', repoPath: 'vela-app/src/game/engine.js', content: velaEngineJs },
-  { id: 'renderer-js', label: 'renderer.js', repoPath: 'vela-app/src/game/renderer.js', content: velaRendererJs },
-  { id: 'save-js', label: 'save.js', repoPath: 'vela-app/src/game/save.js', content: velaSaveJs },
-  { id: 'package-json', label: 'package.json', repoPath: 'vela-app/package.json', content: velaPkgJson },
-  { id: 'app-ux', label: 'app.ux', repoPath: 'vela-app/src/app.ux', content: velaAppUx },
+  { id: 'package-json', label: 'package.json', repoPath: 'package.json', content: VELA_PACKAGE_JSON },
+  { id: 'manifest', label: 'manifest.json', repoPath: 'src/manifest.json', content: velaManifestJson },
+  { id: 'app-ux', label: 'app.ux', repoPath: 'src/app.ux', content: velaAppUx },
+  { id: 'index-ux', label: 'index.ux', repoPath: 'src/pages/index/index.ux', content: velaIndexUx },
+  { id: 'map-js', label: 'map.js', repoPath: 'src/game/map.js', content: velaMapJs },
+  { id: 'sprites-js', label: 'sprites.js', repoPath: 'src/game/sprites.js', content: velaSpritesJs },
+  { id: 'entities-js', label: 'entities.js', repoPath: 'src/game/entities.js', content: velaEntitiesJs },
+  { id: 'missions-js', label: 'missions.js', repoPath: 'src/game/missions.js', content: velaMissionsJs },
+  { id: 'engine-js', label: 'engine.js', repoPath: 'src/game/engine.js', content: velaEngineJs },
+  { id: 'renderer-js', label: 'renderer.js', repoPath: 'src/game/renderer.js', content: velaRendererJs },
+  { id: 'save-js', label: 'save.js', repoPath: 'src/game/save.js', content: velaSaveJs },
 ];
 
 interface VelaProjectInspectorProps {

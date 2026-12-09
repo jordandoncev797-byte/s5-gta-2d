@@ -2,11 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Map, Play, Save, ShoppingBag, Volume2, VolumeX } from 'lucide-react';
 // Directly execute the exact modular Xiaomi Vela OS game engine & renderer
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore JS module inside vela-app
-import { SCREEN_SIZE, createVelaGameEngine } from '../../vela-app/src/game/engine.js';
+// @ts-ignore JS module inside Vela OS src/
+import { SCREEN_SIZE, createVelaGameEngine } from '../../src/game/engine.js';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore JS module inside vela-app
-import { SHOP_ITEMS } from '../../vela-app/src/game/entities.js';
+// @ts-ignore JS module inside Vela OS src/
+import { SHOP_ITEMS } from '../../src/game/entities.js';
 import { soundFX } from '../game/sound';
 import { ShopItem, VelaEngineHandle, VelaUiSnapshot } from '../types/velaGame';
 

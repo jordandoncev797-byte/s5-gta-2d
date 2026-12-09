@@ -31,7 +31,7 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
-        '@system.storage': path.resolve(__dirname, 'src/shims/velaStorageShim.ts'),
+        '@system.storage': path.resolve(__dirname, 'preview/shims/velaStorageShim.ts'),
       },
     },
     server: {

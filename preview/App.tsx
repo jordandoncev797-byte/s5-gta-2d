@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { Download } from 'lucide-react';
-import velaLogoUrl from '../vela-app/src/common/logo.png';
+import velaLogoUrl from '../src/common/logo.png';
 import { WatchSimulator } from './components/WatchSimulator';
 import { VELA_PROJECT_FILES, VelaProjectInspector } from './components/VelaProjectInspector';
 import { VelaUiSnapshot } from './types/velaGame';
@@ -73,7 +73,7 @@ export default function App() {
       const res = await fetch(velaLogoUrl);
       const buf = await res.arrayBuffer();
       entries.push({
-        path: 'vela-app/src/common/logo.png',
+        path: 'src/common/logo.png',
         content: new Uint8Array(buf),
       });
     } catch {
@@ -85,21 +85,27 @@ export default function App() {
       content: [
         '# Vela Vice — Xiaomi Watch S5 (466x466 Circular AMOLED)',
         '',
-        'Modular 2D top-down open-world action game engineered for Xiaomi Vela OS.',
+        'Modular 2D top-down open-world action game engineered for Xiaomi Vela OS (.rpk).',
         '',
-        '## Architecture',
-        '- `vela-app/src/pages/index/index.ux` — Thin Vela UI shell + Map/Shop/Briefing/Wasted overlays',
-        '- `vela-app/src/game/map.js` — 4800x4800 multi-district island with continuous ring road & roundabouts',
-        '- `vela-app/src/game/entities.js` — Pooled entities, 5 vehicle classes, 6 weapons',
-        '- `vela-app/src/game/missions.js` — 15-mission progressive story campaign',
-        '- `vela-app/src/game/engine.js` — 30 FPS engine, 35° Aim Assist, fair non-cheating Police AI',
-        '- `vela-app/src/game/renderer.js` — Viewport-culled Canvas 2D renderer, radar minimap, full map',
-        '- `vela-app/src/game/save.js` — `@system.storage` persistent profile with auto-save & manual save',
+        '## Official Xiaomi Vela OS Project Structure',
+        '- `package.json` — Configured for `aiot-toolkit` (`npm run build`)',
+        '- `src/manifest.json` — 466x466 circular watch config (`designWidth: 466`, `minPlatformVersion: 1000`, `system.storage`)',
+        '- `src/app.ux` — Vela OS Quick App entry lifecycle',
+        '- `src/pages/index/index.ux` — Thin Vela UI shell with `<canvas id="gameCanvas" width="466" height="466">` and zero unsupported CSS pseudo-classes',
+        '- `src/game/map.js` — 4800x4800 multi-district island with bridges, canals, parks, fountain, and traffic lights',
+        '- `src/game/sprites.js` — Procedural offscreen pixel-art sprite cache',
+        '- `src/game/entities.js` — Pooled entities, vehicle classes, and 6 weapons',
+        '- `src/game/missions.js` — 15-mission progressive story campaign',
+        '- `src/game/engine.js` — 30 FPS 2D physics engine, intersection traffic AI, deadlock resolver, and police LOS',
+        '- `src/game/renderer.js` — Viewport-culled 2D canvas renderer with pseudo-3D extrusion, radar minimap, and full map',
+        '- `src/game/save.js` — `@system.storage` persistent save profile',
+        '- `.github/workflows/build.yml` — Automated Node 18 + `aiot-toolkit` `.rpk` build & artifact upload',
         '',
         '## Build .rpk',
         '```bash',
         'npm install -g aiot-toolkit',
-        'cd vela-app && npm install && npm run build',
+        'npm install',
+        'npm run build',
         '```',
       ].join('\n'),
     });
@@ -108,7 +114,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'vela-vice-watch-s5-modular.zip';
+    a.download = 'vela-vice-watch-s5-vela-os.zip';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

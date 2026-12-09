@@ -20,29 +20,42 @@ jobs:
         with:
           node-version: '18'
 
+      - name: Prepare clean Xiaomi Vela OS workspace
+        run: |
+          rm -rf preview index.html vite.config.ts tsconfig.json bun.lock metadata.json
+          cat << 'EOF' > package.json
+          {
+            "name": "vela-vice-watch-s5",
+            "version": "2.0.0",
+            "description": "2D top-down open-world action game for Xiaomi Watch S5 (466x466 circular AMOLED, Xiaomi Vela OS)",
+            "scripts": {
+              "build": "aiot build",
+              "release": "aiot release",
+              "watch": "aiot watch"
+            },
+            "devDependencies": {
+              "aiot-toolkit": "latest"
+            }
+          }
+          EOF
+
       - name: Install aiot-toolkit
         run: npm install -g aiot-toolkit
 
-      - name: Install Vela project dependencies
-        working-directory: vela-app
-        run: npm install
-
       - name: Build Xiaomi Watch S5 .rpk package
-        working-directory: vela-app
         run: npm run build
 
       - name: Verify generated .rpk artifact
-        working-directory: vela-app
         run: |
           echo "Searching for generated .rpk package..."
-          find . -name "*.rpk" -ls
+          find . -maxdepth 3 -name "*.rpk" -ls
 
       - name: Upload .rpk artifact
         uses: actions/upload-artifact@v4
         with:
           name: vela-vice-watch-s5-rpk
           path: |
-            vela-app/dist/*.rpk
-            vela-app/build/*.rpk
-            vela-app/*.rpk
+            dist/*.rpk
+            build/*.rpk
+            *.rpk
           if-no-files-found: error
