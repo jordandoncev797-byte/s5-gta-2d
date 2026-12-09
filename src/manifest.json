@@ -1,9 +1,10 @@
 {
   "package": "com.velavice.watchs5",
   "name": "Vela Vice",
-  "versionName": "2.0.3",
-  "versionCode": 5,
-  "minAPILevel": 1,
+  "versionName": "2.0.4",
+  "versionCode": 6,
+  "minAPILevel": 2,
+  "minPlatformVersion": 1200,
   "icon": "/common/logo.png",
   "deviceTypeList": [
     "watch"

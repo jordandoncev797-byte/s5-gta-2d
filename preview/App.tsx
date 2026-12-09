@@ -89,7 +89,7 @@ export default function App() {
         '',
         '## Official Xiaomi Vela OS Project Structure',
         '- `package.json` — Configured for `aiot-toolkit` (`npm run build`)',
-        '- `src/manifest.json` — 466x466 circular watch config (`designWidth: 466`, `minAPILevel: 1`, `system.storage`, `system.device`)',
+        '- `src/manifest.json` — 466x466 circular watch config (`designWidth: 466`, `minAPILevel: 2`, `minPlatformVersion: 1200`, `system.storage`, `system.device`)',
         '- `src/app.ux` — Vela OS Quick App entry lifecycle',
         '- `src/pages/index/index.ux` — Thin Vela UI shell with a plain CSS-sized 466x466 `<canvas id="gameCanvas">` (plus on-screen canvas diagnostics) and zero unsupported CSS pseudo-classes',
         '- `src/game/map.js` — 4800x4800 multi-district island with bridges, canals, parks, fountain, and traffic lights',
