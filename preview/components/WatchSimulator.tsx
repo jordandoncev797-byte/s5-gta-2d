@@ -7,6 +7,9 @@ import { SCREEN_SIZE, createVelaGameEngine } from '../../src/game/engine.js';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore JS module inside Vela OS src/
 import { SHOP_ITEMS } from '../../src/game/entities.js';
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore JS module inside Vela OS src/ (browser-only canvas renderer; the watch uses domView.js)
+import { renderGameFrame } from '../../src/game/renderer.js';
 import { soundFX } from '../game/sound';
 import { ShopItem, VelaEngineHandle, VelaUiSnapshot } from '../types/velaGame';
 
@@ -55,6 +58,7 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
       ctx.fillRect(0, 0, SCREEN_SIZE, SCREEN_SIZE);
 
       engine = createVelaGameEngine({
+        renderFrame: renderGameFrame,
         sound: (type: string) => {
           if (type === 'shoot') soundFX.shoot(false);
           else if (type === 'smg') soundFX.shoot(true);

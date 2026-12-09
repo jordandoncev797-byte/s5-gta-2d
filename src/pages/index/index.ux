@@ -1,21 +1,90 @@
 <template>
   <div class="watch-root">
-    <!-- Plain full-screen 466x466 canvas, CSS-sized only, as a normal flex child of a root <div>
-         (no <stack>: Vela docs never use <stack> as page root; overlays use position: absolute).
-         appear/resize are Vela common events: used to retry getContext once the node is laid out. -->
-    <canvas
-      id="gameCanvas"
-      class="game-canvas"
-      @appear="onCanvasAppear"
-      @resize="onCanvasResize"
+    <!-- ================= WORLD LAYER =================
+         One 4800x4800 container shifted by -camera (worldStyle). Every child uses world coordinates
+         and comes from a FIXED-SIZE pool bound with `for`, so the node count never grows. -->
+    <div class="world" style="{{ worldStyle }}">
+      <div class="px" for="{{ tiles }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+      <div class="px" style="{{ missionMark.s }}" show="{{ missionMark.v }}"></div>
+      <div class="px" for="{{ props }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+      <div class="px" for="{{ pickups }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+      <div class="px" for="{{ peds }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+      <div class="px" for="{{ cars }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}">
+        <div class="px" style="{{ $item.rs }}"></div>
+        <div class="px" style="{{ $item.ls }}" show="{{ $item.lv }}"></div>
+      </div>
+      <div class="px" for="{{ bullets }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+      <div class="px" for="{{ fx }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+    </div>
+
+    <!-- ================= PLAYER (fixed at screen centre 233,233) ================= -->
+    <div class="px" style="{{ player.carS }}" show="{{ player.carV }}">
+      <div class="px" style="{{ player.carRs }}"></div>
+      <div class="px" style="{{ player.carLs }}" show="{{ player.carLv }}"></div>
+    </div>
+    <div class="px" style="{{ player.footS }}" show="{{ player.footV }}"></div>
+    <div class="px" style="{{ player.dotS }}" show="{{ player.footV }}"></div>
+    <div class="px" style="{{ player.flashS }}" show="{{ player.flashV }}"></div>
+
+    <!-- ================= AMBIENT OVERLAYS (day/night tint, damage flash) ================= -->
+    <div class="full-overlay" style="{{ hud.tintS }}" show="{{ hud.tintV }}"></div>
+    <div class="full-overlay" style="{{ hud.dmgS }}" show="{{ hud.dmgV }}"></div>
+
+    <!-- ================= HUD (circular-safe layout, visible while playing) ================= -->
+    <div class="hud-layer" show="{{ isPlayingMode }}">
+      <div class="px" for="{{ stars }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+      <div class="cash-pill">
+        <text class="cash-text">{{ hud.cash }}</text>
+        <text class="clock-text">{{ hud.clock }}</text>
+      </div>
+      <div class="bar-bg hp-bg"></div>
+      <div class="px" style="{{ hud.hpS }}"></div>
+      <div class="bar-bg ar-bg"></div>
+      <div class="px" style="{{ hud.arS }}"></div>
+      <text class="status-text" style="{{ hud.statusS }}" show="{{ hud.statusV }}">{{ hud.status }}</text>
+
+      <div class="hud-btn weapon-btn">
+        <text class="wpn-name">{{ hud.weapon }}</text>
+        <text class="wpn-ammo">{{ hud.ammo }}</text>
+      </div>
+      <div class="hud-btn map-btn">
+        <text class="map-btn-text">MAP</text>
+      </div>
+      <div class="ctx-btn" show="{{ hud.ctxV }}">
+        <text class="ctx-text">{{ hud.ctxLabel }}</text>
+      </div>
+
+      <div class="px" style="{{ hud.radarS }}">
+        <div class="px" for="{{ radarRoads }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+        <div class="px" for="{{ radarBlips }}" tid="k" style="{{ $item.s }}" show="{{ $item.v }}"></div>
+        <div class="radar-player"></div>
+        <div class="px" style="{{ hud.radarDirS }}"></div>
+      </div>
+      <text class="radar-n">N</text>
+
+      <div class="px" style="{{ hud.arrowS }}" show="{{ hud.arrowV }}"></div>
+      <div class="px" style="{{ hud.bustS }}" show="{{ hud.bustV }}"></div>
+      <div class="px" style="{{ hud.joyRingS }}" show="{{ hud.joyV }}"></div>
+      <div class="px" style="{{ hud.joyKnobS }}" show="{{ hud.joyV }}"></div>
+    </div>
+
+    <!-- ================= TOUCH LAYER (joystick drag, tap = fire, double-tap = car, HUD buttons) =================
+         The engine hit-tests HUD buttons by coordinates, so one full-screen layer handles all input. -->
+    <div
+      class="touch-layer"
       @touchstart="handleTouchStart"
       @touchmove="handleTouchMove"
       @touchend="handleTouchEnd"
       @touchcancel="handleTouchEnd"
-    ></canvas>
+    ></div>
 
-    <!-- Full-Screen Map Controls Overlay (Game Loop Paused) -->
+    <!-- ================= FULL CITY MAP (game loop paused) ================= -->
     <div class="map-controls" if="{{ isMapMode }}">
+      <div class="map-panel">
+        <div class="px" for="{{ mapTiles }}" tid="k" style="{{ $item.s }}"></div>
+        <div class="px" style="{{ mapv.starS }}" show="{{ mapv.starV }}"></div>
+        <div class="px" style="{{ mapv.playerS }}"></div>
+      </div>
       <text class="map-toast" if="{{ hasSaveConfirm }}">{{ saveConfirm }}</text>
       <div class="map-btn-row">
         <div class="btn-amber" @click="onManualSave">
@@ -30,7 +99,7 @@
       </div>
     </div>
 
-    <!-- Interactive Weapon Shop Overlay (Ammu-Shop) -->
+    <!-- ================= AMMU-SHOP ================= -->
     <div class="overlay-panel" if="{{ isShopMode }}">
       <text class="panel-title">AMMU-SHOP</text>
       <text class="panel-cash">${{ cash }}</text>
@@ -48,7 +117,7 @@
       </div>
     </div>
 
-    <!-- Mission Briefing Overlay -->
+    <!-- ================= MISSION BRIEFING ================= -->
     <div class="overlay-panel" if="{{ isBriefingMode }}">
       <text class="panel-title">{{ briefingTitle }}</text>
       <text class="brief-body">{{ briefingBody }}</text>
@@ -63,7 +132,7 @@
       </div>
     </div>
 
-    <!-- Wasted / Busted Screen -->
+    <!-- ================= WASTED / BUSTED ================= -->
     <div class="overlay-panel" if="{{ isGameOverMode }}">
       <text class="end-title">{{ endReason }}</text>
       <text class="brief-body">{{ respawnNote }}</text>
@@ -73,13 +142,12 @@
       </div>
     </div>
 
-    <!-- Visible Runtime Error Overlay (prevents silent black screen on any failure) -->
+    <!-- ================= RUNTIME EXCEPTION PANEL (only for real script errors) ================= -->
     <div class="error-panel" if="{{ hasError }}">
-      <text class="error-title">VELA ENGINE ERROR</text>
+      <text class="error-title">GAME ERROR</text>
       <text class="error-msg">{{ errorMessage }}</text>
-      <text class="diag-line" for="{{ diagLines }}">{{ $item }}</text>
       <div class="btn-amber" @click="onRetryInit">
-        <text class="btn-dark-text">RETRY</text>
+        <text class="btn-dark-text">RESUME</text>
       </div>
     </div>
   </div>
@@ -90,12 +158,188 @@
   width: 466px;
   height: 466px;
   flex-direction: column;
-  background-color: #12263a;
+  background-color: #0a2e4d;
 }
 
-.game-canvas {
+.world {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 4800px;
+  height: 4800px;
+  background-color: #0a2e4d;
+}
+
+.px {
+  position: absolute;
+}
+
+.full-overlay {
+  position: absolute;
+  left: 0px;
+  top: 0px;
   width: 466px;
   height: 466px;
+}
+
+.hud-layer {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 466px;
+  height: 466px;
+}
+
+.cash-pill {
+  position: absolute;
+  left: 165px;
+  top: 60px;
+  width: 136px;
+  height: 26px;
+  background-color: rgba(11, 13, 16, 0.78);
+  border-width: 1px;
+  border-color: rgba(148, 163, 184, 0.35);
+  border-radius: 13px;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+}
+
+.cash-text {
+  font-size: 15px;
+  font-weight: bold;
+  color: #4ade80;
+  margin-right: 8px;
+}
+
+.clock-text {
+  font-size: 11px;
+  font-weight: bold;
+  color: #fde047;
+}
+
+.bar-bg {
+  position: absolute;
+  top: 92px;
+  width: 66px;
+  height: 6px;
+  background-color: rgba(15, 23, 42, 0.78);
+}
+
+.hp-bg {
+  left: 163px;
+}
+
+.ar-bg {
+  left: 237px;
+}
+
+.status-text {
+  position: absolute;
+  left: 93px;
+  top: 104px;
+  width: 280px;
+  height: 18px;
+  font-size: 12px;
+  font-weight: bold;
+  color: #4ade80;
+  text-align: center;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.hud-btn {
+  position: absolute;
+  width: 48px;
+  height: 48px;
+  border-radius: 24px;
+  border-width: 2px;
+  background-color: rgba(15, 23, 42, 0.88);
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+}
+
+.weapon-btn {
+  left: 88px;
+  top: 88px;
+  border-color: #f59e0b;
+}
+
+.map-btn {
+  left: 330px;
+  top: 88px;
+  border-color: #38bdf8;
+}
+
+.wpn-name {
+  font-size: 10px;
+  font-weight: bold;
+  color: #facc15;
+}
+
+.wpn-ammo {
+  font-size: 9px;
+  color: #cbd5e1;
+}
+
+.map-btn-text {
+  font-size: 11px;
+  font-weight: bold;
+  color: #e0f2fe;
+}
+
+.ctx-btn {
+  position: absolute;
+  left: 157px;
+  top: 357px;
+  width: 152px;
+  height: 34px;
+  background-color: #f59e0b;
+  border-width: 1px;
+  border-color: #fef3c7;
+  border-radius: 8px;
+  justify-content: center;
+  align-items: center;
+}
+
+.ctx-text {
+  font-size: 12px;
+  font-weight: bold;
+  color: #0b0d10;
+}
+
+.radar-player {
+  position: absolute;
+  left: 35px;
+  top: 35px;
+  width: 8px;
+  height: 8px;
+  background-color: #ffffff;
+  border-width: 1px;
+  border-color: #0b0d10;
+  border-radius: 4px;
+}
+
+.radar-n {
+  position: absolute;
+  left: 108px;
+  top: 282px;
+  width: 12px;
+  height: 12px;
+  font-size: 9px;
+  font-weight: bold;
+  color: #facc15;
+  text-align: center;
+}
+
+.touch-layer {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  width: 466px;
+  height: 466px;
+  background-color: rgba(0, 0, 0, 0);
 }
 
 .map-controls {
@@ -104,10 +348,20 @@
   top: 0px;
   width: 466px;
   height: 466px;
+  background-color: rgba(9, 13, 20, 0.94);
   flex-direction: column;
   justify-content: flex-end;
   align-items: center;
-  padding-bottom: 34px;
+  padding-bottom: 30px;
+}
+
+.map-panel {
+  position: absolute;
+  left: 90px;
+  top: 60px;
+  width: 286px;
+  height: 286px;
+  background-color: #0a2e4d;
 }
 
 .map-toast {
@@ -166,14 +420,7 @@
   font-size: 14px;
   color: #fecaca;
   text-align: center;
-  margin-bottom: 8px;
-}
-
-.diag-line {
-  font-size: 12px;
-  color: #cbd5e1;
-  text-align: center;
-  margin-bottom: 2px;
+  margin-bottom: 18px;
 }
 
 .panel-title {
@@ -209,6 +456,8 @@
   width: 344px;
   height: 54px;
   background-color: #161d28;
+  border-width: 1px;
+  border-color: #161d28;
   border-radius: 10px;
   padding-left: 14px;
   padding-right: 14px;
@@ -243,6 +492,8 @@
 .btn-amber {
   width: 112px;
   height: 44px;
+  border-width: 1px;
+  border-color: #f59e0b;
   border-radius: 22px;
   background-color: #f59e0b;
   justify-content: center;
@@ -299,6 +550,8 @@
 .btn-play-again {
   width: 190px;
   height: 58px;
+  border-width: 1px;
+  border-color: #f59e0b;
   border-radius: 29px;
   background-color: #f59e0b;
   justify-content: center;
@@ -314,20 +567,41 @@
 </style>
 
 <script>
-import device from '@system.device'
 import { createVelaGameEngine } from '../../game/engine.js'
 import { SHOP_ITEMS } from '../../game/entities.js'
+import {
+  POOL_SIZES,
+  makeSlots,
+  createPlayerView,
+  createHudView,
+  createMapView,
+  createDomRenderer
+} from '../../game/domView.js'
 
-// Keep in sync with src/manifest.json (the manifest is not readable at runtime on Vela).
-const MANIFEST_MIN_API_LEVEL = 2
-const MANIFEST_MIN_PLATFORM_VERSION = 1200
-const MAX_CTX_ATTEMPTS = 10
-const DIAG_CHUNK = 44
+const FRAME_MS = 33
+const IDLE_RENDER_EVERY = 6 // frames between redraws while an overlay pauses the game
 
 export default {
   private: {
-    canvasLeft: 0,
-    canvasTop: 0,
+    // ---- Native DOM renderer view-model (fixed pools, see src/game/domView.js) ----
+    worldStyle: 'left:0px;top:0px;',
+    tiles: makeSlots(POOL_SIZES.tiles),
+    props: makeSlots(POOL_SIZES.props),
+    pickups: makeSlots(POOL_SIZES.pickups),
+    peds: makeSlots(POOL_SIZES.peds),
+    cars: makeSlots(POOL_SIZES.cars, { rs: '', ls: '', lv: false }),
+    bullets: makeSlots(POOL_SIZES.bullets),
+    fx: makeSlots(POOL_SIZES.fx),
+    missionMark: { s: '', v: false },
+    player: createPlayerView(),
+    hud: createHudView(),
+    stars: makeSlots(POOL_SIZES.stars),
+    radarRoads: makeSlots(POOL_SIZES.radarRoads),
+    radarBlips: makeSlots(POOL_SIZES.radarBlips),
+    mapTiles: [],
+    mapv: createMapView(),
+
+    // ---- Overlay / UI state ----
     saveConfirm: '',
     hasSaveConfirm: false,
     shopItems: SHOP_ITEMS,
@@ -337,13 +611,13 @@ export default {
     briefingTitle: '',
     briefingBody: '',
     briefingReward: 0,
+    isPlayingMode: true,
     isMapMode: false,
     isShopMode: false,
     isBriefingMode: false,
     isGameOverMode: false,
     hasError: false,
-    errorMessage: '',
-    diagLines: []
+    errorMessage: ''
   },
 
   _reportError(stage, err) {
@@ -363,6 +637,7 @@ export default {
     this.respawnNote = snap.endReason === 'BUSTED'
       ? ('Released from VPD (-$' + fee + ' bail)')
       : ('Respawn at Hospital (-$' + fee + ' fee)')
+    this.isPlayingMode = snap.mode === 'PLAYING'
     this.isMapMode = snap.mode === 'MAP'
     this.isShopMode = snap.mode === 'SHOP'
     this.isBriefingMode = snap.mode === 'BRIEFING' && !!snap.pendingBriefing
@@ -375,336 +650,74 @@ export default {
   },
 
   onInit() {
-    this._ctx = null
-    this._timer = null
-    this._initTimeout = null
-    this._initAttempt = 0
-    this._savedLoaded = false
-    this._lastTime = 0
     this._engine = null
-    this._diagCanvas = undefined
-    this._lastCtxError = ''
-    this._deviceInfo = null
-    this._attempts = {}
-    this._attemptOrder = []
-    this._ctxVariant = ''
-    this._rectNote = 'not measured'
-    // The game engine is built only after a 2D context exists (see _onContextReady).
-    this._readDeviceInfo()
+    this._dom = null
+    this._timer = null
+    this._lastTime = 0
+    this._idleFrames = 0
+    this._bootEngine()
   },
 
-  // @system.device getInfo() -> firmware APILevel (2+), model, OS version (for diagnostics only)
-  _readDeviceInfo() {
-    try {
-      if (device && typeof device.getInfo === 'function') {
-        device.getInfo({
-          success: (info) => {
-            this._deviceInfo = info || {}
-            if (this.hasError && this.diagLines.length > 0) this._refreshDiag()
-          },
-          fail: (data, code) => {
-            this._deviceInfo = { error: 'getInfo fail ' + code }
-            if (this.hasError && this.diagLines.length > 0) this._refreshDiag()
-          }
-        })
-      } else {
-        this._deviceInfo = { error: 'device.getInfo unavailable' }
-      }
-    } catch (err) {
-      this._deviceInfo = { error: 'getInfo threw ' + (err && err.message ? err.message : String(err)) }
-    }
-  },
-
-  _ensureEngine() {
-    if (this._engine) return true
+  // No canvas anywhere: build the engine + native DOM renderer and drop straight into gameplay.
+  _bootEngine() {
     try {
       this._engine = createVelaGameEngine({
         onStateChange: (snap) => {
           this._syncUi(snap)
-          this._safeRender()
         },
         onError: (stage, err) => {
           this._reportError(stage, err)
         }
       })
+      this._dom = createDomRenderer(this._engine.state.map)
+      this.mapTiles = this._dom.mapTiles
+      if (this._engine.state.mode === 'TITLE' && typeof this._engine.startGame === 'function') {
+        this._engine.startGame()
+      }
       this._syncUi(this._engine.getUiSnapshot())
-      return true
-    } catch (err) {
-      this._engine = null
-      this._reportError('engineInit', err)
-      return false
-    }
-  },
-
-  onReady() {
-    if (!this._tryAcquireContext('onReady')) this._scheduleRetry()
-  },
-
-  // Direct, unwrapped calls on the canvas node, in two variants:
-  //   A) canvas.getContext('2d')   B) canvas.getContext('2d', { antialias: false })
-  // Called from onReady, onShow, canvas appear/resize events, a retry timer and the Retry tap.
-  _tryAcquireContext(stage) {
-    if (this._ctx) return true
-    let canvas
-    let ctx = null
-    let variant = ''
-    try {
-      canvas = this.$element('gameCanvas')
-    } catch (err) {
-      this._lastCtxError = stage + ' $element threw: ' + (err && err.message ? err.message : String(err))
-    }
-    this._diagCanvas = canvas
-    if (canvas) {
-      try {
-        ctx = canvas.getContext('2d')
-        if (ctx) variant = "'2d'"
-      } catch (err) {
-        this._lastCtxError = stage + " getContext('2d') threw: " + (err && err.message ? err.message : String(err))
-      }
-      if (!ctx) {
-        try {
-          ctx = canvas.getContext('2d', { antialias: false })
-          if (ctx) variant = "'2d',{antialias:false}"
-        } catch (err) {
-          this._lastCtxError = stage + ' getContext(2d,attrs) threw: ' + (err && err.message ? err.message : String(err))
-        }
-      }
-    }
-    this._noteAttempt(stage, ctx ? 'OK' : (canvas ? 'null' : 'noEl'))
-    if (!ctx) return false
-    this._ctxVariant = variant
-    this._onContextReady(canvas, ctx)
-    return true
-  },
-
-  // Compact per-trigger attempt log, e.g. { timer: { n: 10, last: 'null' } }
-  _noteAttempt(stage, result) {
-    const rec = this._attempts[stage]
-    if (rec) {
-      rec.n += 1
-      rec.last = result
-    } else {
-      this._attempts[stage] = { n: 1, last: result }
-      this._attemptOrder.push(stage)
-    }
-  },
-
-  _attemptSummary() {
-    if (this._attemptOrder.length === 0) return '(none)'
-    return this._attemptOrder.map((k) => {
-      const r = this._attempts[k]
-      return k + '=' + r.last + (r.n > 1 ? 'x' + r.n : '')
-    }).join(' ')
-  },
-
-  // getBoundingClientRect (APILevel 2+, valid after onShow): is the canvas laid out with a real size?
-  _measureCanvasRect(stage) {
-    let canvas = null
-    try {
-      canvas = this.$element('gameCanvas')
-    } catch (err) {
-      canvas = null
-    }
-    if (!canvas || typeof canvas.getBoundingClientRect !== 'function') {
-      this._rectNote = stage + ' getBoundingClientRect unavailable'
-      return
-    }
-    try {
-      canvas.getBoundingClientRect({
-        success: (r) => {
-          if (!r) {
-            this._rectNote = stage + ' empty rect'
-          } else {
-            this.canvasLeft = r.left || 0
-            this.canvasTop = r.top || 0
-            this._rectNote = stage + ' ' + Math.round(r.left || 0) + ',' + Math.round(r.top || 0) +
-              ' ' + Math.round(r.width || 0) + 'x' + Math.round(r.height || 0)
-          }
-          if (this.hasError && this.diagLines.length > 0) this._refreshDiag()
-        },
-        fail: (data, code) => {
-          this._rectNote = stage + ' rect fail ' + code
-          if (this.hasError && this.diagLines.length > 0) this._refreshDiag()
-        }
+      this._renderFrame()
+      this._engine.loadSavedState((err) => {
+        if (err) this._reportError('loadSavedState', err)
       })
     } catch (err) {
-      this._rectNote = stage + ' rect threw ' + (err && err.message ? err.message : String(err))
+      this._reportError('init', err)
     }
   },
 
-  onCanvasAppear() {
-    if (this._ctx) return
-    this._measureCanvasRect('appear')
-    this._tryAcquireContext('appear')
+  _renderFrame() {
+    if (!this._dom || !this._engine) return
+    this._dom.sync(this, this._engine.state)
   },
 
-  onCanvasResize() {
-    if (this._ctx) return
-    this._measureCanvasRect('resize')
-    this._tryAcquireContext('resize')
-  },
-
-  _scheduleRetry() {
-    if (this._initTimeout || this._ctx) return
-    this._initTimeout = setTimeout(() => {
-      this._initTimeout = null
-      this._initAttempt += 1
-      if (this._tryAcquireContext('timer')) return
-      if (this._initAttempt < MAX_CTX_ATTEMPTS) {
-        this._scheduleRetry()
-        return
-      }
-      this._reportCanvasFailure()
-    }, 200)
-  },
-
-  _clearInitTimer() {
-    if (this._initTimeout) {
-      clearTimeout(this._initTimeout)
-      this._initTimeout = null
-    }
-  },
-
-  _onContextReady(canvas, ctx) {
-    this._clearInitTimer()
-    this._ctx = ctx
-    this.hasError = false
-    this.errorMessage = ''
-    this.diagLines = []
-
-    if (!this._ensureEngine()) return
-
-    this._measureCanvasRect('ready')
-
-    this._safeRender()
-
-    if (!this._savedLoaded) {
-      this._savedLoaded = true
-      this.loadSavedState()
-    }
-
-    this.startLoop()
-  },
-
-  _reportCanvasFailure() {
-    this.hasError = true
-    this.errorMessage = 'canvasInit: getContext("2d") null (both variants)'
-    this._measureCanvasRect('fail')
-    this._refreshDiag()
-  },
-
-  _safeKeys(c) {
-    if (c === null || c === undefined) return 'n/a'
+  _tick() {
+    if (!this._engine || this.hasError) return
+    const now = Date.now()
+    const dt = Math.min(0.05, (now - this._lastTime) / 1000)
+    this._lastTime = now
     try {
-      const k = Object.keys(c)
-      return k.length ? k.join(',') : '(none)'
-    } catch (err) {
-      return 'threw ' + (err && err.message ? err.message : String(err))
-    }
-  },
-
-  _safeProtoNames(c) {
-    if (c === null || c === undefined) return 'n/a'
-    try {
-      const p = Object.getPrototypeOf(c)
-      if (!p) return '(none)'
-      const names = Object.getOwnPropertyNames(p).filter((n) => n !== 'constructor')
-      return names.length ? names.join(',') : '(none)'
-    } catch (err) {
-      return 'threw ' + (err && err.message ? err.message : String(err))
-    }
-  },
-
-  _canIUse(query) {
-    try {
-      return typeof this.$canIUse === 'function' ? String(this.$canIUse(query)) : 'n/a(<API3)'
-    } catch (err) {
-      return 'threw'
-    }
-  },
-
-  // Builds the on-screen diagnostic lines (split into short chunks for the round 466px screen)
-  _refreshDiag() {
-    const c = this._diagCanvas
-    const di = this._deviceInfo
-    const raw = []
-    raw.push('canvas: ' + (c === null ? 'null' : typeof c) + ', getContext: ' + (c ? typeof c.getContext : 'n/a'))
-    raw.push('keys: ' + this._safeKeys(c))
-    raw.push('proto: ' + this._safeProtoNames(c))
-    raw.push('rect: ' + this._rectNote)
-    raw.push('tries: ' + this._attemptSummary())
-    raw.push('manifest minAPILevel ' + MANIFEST_MIN_API_LEVEL + ' minPV ' + MANIFEST_MIN_PLATFORM_VERSION)
-    if (!di) {
-      raw.push('device APILevel: pending')
-    } else if (di.error) {
-      raw.push('device: ' + di.error)
-    } else {
-      raw.push('device APILevel ' + (di.APILevel !== undefined ? di.APILevel : 'n/a') +
-        ' pv' + (di.platformVersionCode !== undefined ? di.platformVersionCode : '?') + ' ' + (di.model || ''))
-    }
-    raw.push('canIUse canvas=' + this._canIUse('canvas') + ' getContext=' + this._canIUse('canvas.method.getContext'))
-    if (this._lastCtxError) raw.push(this._lastCtxError)
-
-    const lines = []
-    raw.forEach((line) => {
-      let rest = String(line)
-      let chunks = 0
-      while (rest.length > 0 && chunks < 4) {
-        lines.push(rest.slice(0, DIAG_CHUNK))
-        rest = rest.slice(DIAG_CHUNK)
-        chunks += 1
-      }
-    })
-    this.diagLines = lines
-  },
-
-  loadSavedState() {
-    try {
-      if (this._engine && typeof this._engine.loadSavedState === 'function') {
-        this._engine.loadSavedState((err) => {
-          if (err) {
-            this._reportError('loadSavedState', err)
-          }
-        })
+      if (this._engine.state.mode === 'PLAYING') {
+        this._engine.update(dt)
+        this._renderFrame()
+      } else {
+        this._idleFrames += 1
+        if (this._idleFrames % IDLE_RENDER_EVERY === 0) this._renderFrame()
       }
     } catch (err) {
-      this._reportError('loadSavedState', err)
-    }
-  },
-
-  _safeRender() {
-    if (!this._ctx || !this._engine) return
-    try {
-      const res = this._engine.render(this._ctx)
-      if (res && res.ok === false && res.error) {
-        this._reportError('render', res.error)
-      }
-    } catch (err) {
-      this._reportError('render', err)
+      this.stopLoop()
+      this._reportError('update', err)
     }
   },
 
   onShow() {
-    if (this._ctx) {
-      if (!this._timer && !this.hasError) {
-        this.startLoop()
-      }
-      this._safeRender()
-    } else if (!this.hasError) {
-      this._measureCanvasRect('onShow')
-      if (!this._tryAcquireContext('onShow')) this._scheduleRetry()
-    }
+    if (!this.hasError) this.startLoop()
+    this._renderFrame()
   },
 
   onHide() {
     this.stopLoop()
-    if (!this._ctx) {
-      this._clearInitTimer()
-    }
   },
 
   onDestroy() {
-    this._clearInitTimer()
     this.stopLoop()
   },
 
@@ -712,21 +725,8 @@ export default {
     this.stopLoop()
     this._lastTime = Date.now()
     this._timer = setInterval(() => {
-      if (!this._engine || !this._ctx || this.hasError) return
-      const now = Date.now()
-      const dt = Math.min(0.05, (now - this._lastTime) / 1000)
-      this._lastTime = now
-
-      try {
-        if (this._engine.state.mode === 'PLAYING') {
-          this._engine.update(dt)
-          this._safeRender()
-        }
-      } catch (err) {
-        this.stopLoop()
-        this._reportError('update', err)
-      }
-    }, 33)
+      this._tick()
+    }, FRAME_MS)
   },
 
   stopLoop() {
@@ -736,27 +736,22 @@ export default {
     }
   },
 
-  // Retry button tap: getContext is called synchronously inside the user's click handler.
   onRetryInit() {
     this.hasError = false
     this.errorMessage = ''
-    this.diagLines = []
-    this.stopLoop()
-    this._clearInitTimer()
-    this._ctx = null
-    this._initAttempt = 0
-    this._lastCtxError = ''
-    if (!this._tryAcquireContext('tap')) this._scheduleRetry()
+    if (!this._engine || !this._dom) this._bootEngine()
+    this.startLoop()
   },
 
+  // Touch layer is full-screen at (0,0): offsetX/Y == 466x466 screen == engine coordinates
   _extractPoint(e) {
     const list = (e && e.touches && e.touches.length > 0)
       ? e.touches
       : (e && e.changedTouches && e.changedTouches.length > 0 ? e.changedTouches : null)
     if (!list) return null
     const t = list[0]
-    const x = typeof t.offsetX === 'number' ? t.offsetX : ((t.clientX || 0) - this.canvasLeft)
-    const y = typeof t.offsetY === 'number' ? t.offsetY : ((t.clientY || 0) - this.canvasTop)
+    const x = typeof t.offsetX === 'number' ? t.offsetX : (t.clientX || 0)
+    const y = typeof t.offsetY === 'number' ? t.offsetY : (t.clientY || 0)
     return { x: x, y: y }
   },
 
@@ -765,7 +760,6 @@ export default {
       const pt = this._extractPoint(e)
       if (pt && this._engine) {
         this._engine.handleTouchStart(pt.x, pt.y)
-        this._safeRender()
       }
     } catch (err) {
       this._reportError('touchStart', err)
@@ -787,7 +781,6 @@ export default {
     try {
       if (this._engine) {
         this._engine.handleTouchEnd()
-        this._safeRender()
       }
     } catch (err) {
       this._reportError('touchEnd', err)

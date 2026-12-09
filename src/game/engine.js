@@ -47,7 +47,9 @@ import {
   loadSavedState as loadProfileFromStorage,
   saveGameProfile
 } from './save.js'
-import { drawCanvasError, renderGameFrame } from './renderer.js'
+// NOTE: no canvas renderer import here. On Xiaomi Watch S5 the page renders natively with
+// <div>/<text> pools (src/game/domView.js); the browser preview injects its canvas renderer
+// through the optional `renderFrame(ctx, state)` hook passed to createVelaGameEngine().
 
 export { SCREEN_SIZE, CENTER, HUD_BTN_WEAPON, HUD_BTN_MAP, HUD_BTN_CONTEXT }
 
@@ -4289,45 +4291,27 @@ export function createVelaGameEngine(hooks) {
     }
   }
 
+  // Optional canvas rendering (browser preview only). The watch uses the native DOM renderer,
+  // which reads `engine.state` directly, so the watch bundle never loads renderer.js/sprites.js.
   function render(ctx) {
+    if (typeof cb.renderFrame !== 'function') {
+      return { ok: false, error: 'No renderFrame hook (native DOM renderer reads engine.state)' }
+    }
     if (!ctx) {
       const msg = 'Canvas 2D context is null'
       if (cb.onError) cb.onError('engine.render', msg)
       return { ok: false, error: msg }
     }
-    // The whole game (physics, camera CENTER=233, HUD hit-boxes, culling) stays in the 466x466
-    // logical space. On the watch the physical canvas buffer is only 233x233 (renderScale 0.5),
-    // so one uniform scale maps logical (233, 233) -> physical (116.5, 116.5); CSS scales it back up 2x.
-    const scale = (typeof cb.renderScale === 'number' && cb.renderScale > 0) ? cb.renderScale : 1
-    let scaled = false
     try {
-      if (scale !== 1) {
-        ctx.save()
-        ctx.scale(scale, scale)
-        scaled = true
-      }
-      const res = renderGameFrame(ctx, state)
+      const res = cb.renderFrame(ctx, state)
       if (res && res.ok === false && res.error) {
         if (cb.onError) cb.onError('engine.render', res.error)
       }
       return res || { ok: true, error: null }
     } catch (err) {
       const msg = err && err.message ? err.message : String(err)
-      try {
-        drawCanvasError(ctx, msg)
-      } catch (drawErr) {
-        // Ignore secondary draw error
-      }
       if (cb.onError) cb.onError('engine.render', err)
       return { ok: false, error: msg }
-    } finally {
-      if (scaled) {
-        try {
-          ctx.restore()
-        } catch (restoreErr) {
-          // Ignore
-        }
-      }
     }
   }
 

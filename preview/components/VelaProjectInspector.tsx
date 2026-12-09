@@ -11,6 +11,7 @@ import velaEntitiesJs from '../../src/game/entities.js?raw';
 import velaMissionsJs from '../../src/game/missions.js?raw';
 import velaEngineJs from '../../src/game/engine.js?raw';
 import velaRendererJs from '../../src/game/renderer.js?raw';
+import velaDomViewJs from '../../src/game/domView.js?raw';
 import velaSaveJs from '../../src/game/save.js?raw';
 
 const VELA_PACKAGE_JSON = JSON.stringify(
@@ -51,6 +52,7 @@ export const VELA_PROJECT_FILES: VelaProjectFile[] = [
   { id: 'missions-js', label: 'missions.js', repoPath: 'src/game/missions.js', content: velaMissionsJs },
   { id: 'engine-js', label: 'engine.js', repoPath: 'src/game/engine.js', content: velaEngineJs },
   { id: 'renderer-js', label: 'renderer.js', repoPath: 'src/game/renderer.js', content: velaRendererJs },
+  { id: 'domview-js', label: 'domView.js', repoPath: 'src/game/domView.js', content: velaDomViewJs },
   { id: 'save-js', label: 'save.js', repoPath: 'src/game/save.js', content: velaSaveJs },
 ];
 
@@ -102,7 +104,7 @@ export const VelaProjectInspector: React.FC<VelaProjectInspectorProps> = ({ onDo
           <p className="text-xs font-medium text-slate-400">Vela Compiler Rules</p>
           <p className="mt-1 text-sm font-semibold text-white">Zero CSS Pseudo-Classes</p>
           <p className="mt-1 text-xs text-slate-400">
-            No :active, :hover, :focus, or :nth-child in .ux; 100ms canvas init in onReady().
+            No :active, :hover, :focus, transform or box-shadow; zero canvas on the watch.
           </p>
         </div>
         <div>
@@ -121,9 +123,9 @@ export const VelaProjectInspector: React.FC<VelaProjectInspectorProps> = ({ onDo
         </div>
         <div>
           <p className="text-xs font-medium text-slate-400">Rendering Engine</p>
-          <p className="mt-1 text-sm font-semibold text-white">Pseudo-3D Pixel Atlas</p>
+          <p className="mt-1 text-sm font-semibold text-white">Native Vela DOM Renderer</p>
           <p className="mt-1 text-xs text-slate-400">
-            Offscreen pixel sprites with 5-frame turn lean, 3D building extrusion, and 466px culling.
+            Pooled, viewport-culled div/text world + HUD on the watch; canvas renderer only in this preview.
           </p>
         </div>
       </div>
