@@ -1,0 +1,6 @@
+{
+  "name": "Vela Vice — Xiaomi Watch S5 Action Game",
+  "description": "Classic top-down 2D GTA-style action game built for Xiaomi Watch S5 (466x466 circular AMOLED) on Xiaomi Vela OS with touch controls, police chases, and GitHub Actions .rpk build workflow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

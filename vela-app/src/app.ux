@@ -1,0 +1,7 @@
+<script>
+export default {
+  onCreate() {
+    // Xiaomi Vela OS entry lifecycle
+  }
+}
+</script>

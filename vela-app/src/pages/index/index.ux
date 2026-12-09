@@ -1,0 +1,427 @@
+<template>
+  <stack class="watch-root">
+    <!-- Single 466x466 High-Performance Game & Map Canvas -->
+    <canvas
+      id="gameCanvas"
+      class="game-canvas"
+      @touchstart="handleTouchStart"
+      @touchmove="handleTouchMove"
+      @touchend="handleTouchEnd"
+      @touchcancel="handleTouchEnd"
+    ></canvas>
+
+    <!-- Full-Screen Map Controls Overlay (Game Loop Paused) -->
+    <div class="map-controls" if="{{ ui.mode === 'MAP' }}">
+      <text class="map-toast" if="{{ saveConfirm }}">{{ saveConfirm }}</text>
+      <div class="map-btn-row">
+        <div class="btn-amber" @click="onManualSave">
+          <text class="btn-dark-text">SAVE</text>
+        </div>
+        <div class="btn-primary" @click="onCloseOverlay">
+          <text class="btn-light-text">BACK</text>
+        </div>
+      </div>
+      <div class="btn-reset" @click="onResetSave">
+        <text class="btn-reset-text">RESET SAVE</text>
+      </div>
+    </div>
+
+    <!-- Interactive Weapon Shop Overlay (Ammu-Shop) -->
+    <div class="overlay-panel" if="{{ ui.mode === 'SHOP' }}">
+      <text class="panel-title">AMMU-SHOP</text>
+      <text class="panel-cash">${{ ui.cash }}</text>
+      <list class="shop-list">
+        <list-item type="shopItem" class="shop-row" for="{{ shopItems }}" @click="onBuyItem($item.id)">
+          <div class="shop-info">
+            <text class="shop-name">{{ $item.name }}</text>
+            <text class="shop-desc">{{ $item.desc }}</text>
+          </div>
+          <text class="shop-price">${{ $item.price }}</text>
+        </list-item>
+      </list>
+      <div class="btn-primary" @click="onCloseOverlay">
+        <text class="btn-light-text">BACK</text>
+      </div>
+    </div>
+
+    <!-- Mission Briefing Overlay -->
+    <div class="overlay-panel" if="{{ ui.mode === 'BRIEFING' && ui.pendingBriefing }}">
+      <text class="panel-title">M{{ ui.pendingBriefing.id }}: {{ ui.pendingBriefing.title }}</text>
+      <text class="brief-body">{{ ui.pendingBriefing.brief }}</text>
+      <text class="panel-cash">REWARD ${{ ui.pendingBriefing.reward }}</text>
+      <div class="map-btn-row">
+        <div class="btn-amber" @click="onAcceptMission">
+          <text class="btn-dark-text">ACCEPT</text>
+        </div>
+        <div class="btn-primary" @click="onCloseOverlay">
+          <text class="btn-light-text">LATER</text>
+        </div>
+      </div>
+    </div>
+
+    <!-- Wasted / Busted Screen -->
+    <div class="overlay-panel" if="{{ ui.mode === 'GAME_OVER' }}">
+      <text class="end-title">{{ ui.endReason }}</text>
+      <text class="brief-body">Respawn at Hospital (-$100 fee)</text>
+      <text class="panel-cash">CASH ${{ ui.cash }}</text>
+      <div class="btn-play-again" @click="onRespawn">
+        <text class="btn-play-text">PLAY AGAIN</text>
+      </div>
+    </div>
+  </stack>
+</template>
+
+<style>
+.watch-root {
+  width: 466px;
+  height: 466px;
+  background-color: #000000;
+}
+
+.game-canvas {
+  width: 466px;
+  height: 466px;
+}
+
+.map-controls {
+  width: 466px;
+  height: 466px;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding-bottom: 34px;
+}
+
+.map-toast {
+  font-size: 16px;
+  font-weight: bold;
+  color: #4ade80;
+  margin-bottom: 6px;
+}
+
+.map-btn-row {
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.overlay-panel {
+  width: 466px;
+  height: 466px;
+  background-color: rgba(9, 13, 20, 0.94);
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding-left: 52px;
+  padding-right: 52px;
+  padding-top: 46px;
+  padding-bottom: 44px;
+}
+
+.panel-title {
+  font-size: 24px;
+  font-weight: bold;
+  color: #facc15;
+  text-align: center;
+}
+
+.panel-cash {
+  font-size: 18px;
+  font-weight: bold;
+  color: #4ade80;
+  margin-top: 4px;
+  margin-bottom: 10px;
+}
+
+.brief-body {
+  font-size: 16px;
+  color: #e2e8f0;
+  text-align: center;
+  margin-top: 12px;
+  margin-bottom: 12px;
+}
+
+.shop-list {
+  width: 344px;
+  height: 226px;
+  margin-bottom: 12px;
+}
+
+.shop-row {
+  width: 344px;
+  height: 54px;
+  background-color: #161d28;
+  border-radius: 10px;
+  padding-left: 14px;
+  padding-right: 14px;
+  margin-bottom: 8px;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.shop-info {
+  flex-direction: column;
+  justify-content: center;
+}
+
+.shop-name {
+  font-size: 16px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.shop-desc {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.shop-price {
+  font-size: 16px;
+  font-weight: bold;
+  color: #facc15;
+}
+
+.btn-amber {
+  width: 112px;
+  height: 44px;
+  border-radius: 22px;
+  background-color: #f59e0b;
+  justify-content: center;
+  align-items: center;
+  margin-left: 6px;
+  margin-right: 6px;
+}
+
+.btn-primary {
+  width: 112px;
+  height: 44px;
+  border-radius: 22px;
+  background-color: #1e293b;
+  border-width: 2px;
+  border-color: #64748b;
+  justify-content: center;
+  align-items: center;
+  margin-left: 6px;
+  margin-right: 6px;
+}
+
+.btn-reset {
+  margin-top: 6px;
+  padding-left: 14px;
+  padding-right: 14px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.btn-reset-text {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.btn-dark-text {
+  font-size: 16px;
+  font-weight: bold;
+  color: #0b0d10;
+}
+
+.btn-light-text {
+  font-size: 16px;
+  font-weight: bold;
+  color: #f8fafc;
+}
+
+.end-title {
+  font-size: 46px;
+  font-weight: bold;
+  color: #ef4444;
+  text-align: center;
+}
+
+.btn-play-again {
+  width: 190px;
+  height: 58px;
+  border-radius: 29px;
+  background-color: #f59e0b;
+  justify-content: center;
+  align-items: center;
+  margin-top: 14px;
+}
+
+.btn-play-text {
+  font-size: 20px;
+  font-weight: bold;
+  color: #0b0d10;
+}
+</style>
+
+<script>
+import { createVelaGameEngine } from '../../game/engine.js'
+import { renderGameFrame } from '../../game/renderer.js'
+import { SHOP_ITEMS } from '../../game/entities.js'
+
+export default {
+  private: {
+    canvasLeft: 0,
+    canvasTop: 0,
+    saveConfirm: '',
+    shopItems: SHOP_ITEMS,
+    ui: {
+      mode: 'TITLE',
+      endReason: '',
+      cash: 250,
+      pendingBriefing: null
+    }
+  },
+
+  onInit() {
+    this._ctx = null
+    this._timer = null
+    this._initTimeout = null
+    this._lastTime = 0
+    this._engine = createVelaGameEngine({
+      onStateChange: (snap) => {
+        this.ui = snap
+        if (this._ctx) {
+          renderGameFrame(this._ctx, this._engine.state)
+        }
+      }
+    })
+    this.ui = this._engine.getUiSnapshot()
+  },
+
+  onReady() {
+    // 100ms delay ensures Xiaomi Vela OS canvas surface initializes reliably
+    this._initTimeout = setTimeout(() => {
+      const canvas = this.$element('gameCanvas')
+      if (!canvas) return
+      this._ctx = canvas.getContext('2d')
+      if (canvas.getBoundingClientRect) {
+        canvas.getBoundingClientRect({
+          success: (rect) => {
+            if (rect) {
+              this.canvasLeft = rect.left || 0
+              this.canvasTop = rect.top || 0
+            }
+          }
+        })
+      }
+      if (this._ctx) {
+        renderGameFrame(this._ctx, this._engine.state)
+      }
+      this.startLoop()
+    }, 100)
+  },
+
+  onShow() {
+    if (this._ctx && !this._timer) {
+      this.startLoop()
+    }
+  },
+
+  onHide() {
+    this.stopLoop()
+  },
+
+  onDestroy() {
+    if (this._initTimeout) {
+      clearTimeout(this._initTimeout)
+      this._initTimeout = null
+    }
+    this.stopLoop()
+  },
+
+  startLoop() {
+    this.stopLoop()
+    this._lastTime = Date.now()
+    this._timer = setInterval(() => {
+      const now = Date.now()
+      const dt = Math.min(0.05, (now - this._lastTime) / 1000)
+      this._lastTime = now
+      if (!this._engine || !this._ctx) return
+      if (this._engine.state.mode === 'PLAYING') {
+        this._engine.update(dt)
+        renderGameFrame(this._ctx, this._engine.state)
+      }
+    }, 33)
+  },
+
+  stopLoop() {
+    if (this._timer) {
+      clearInterval(this._timer)
+      this._timer = null
+    }
+  },
+
+  _extractPoint(e) {
+    const list = (e && e.touches && e.touches.length > 0)
+      ? e.touches
+      : (e && e.changedTouches && e.changedTouches.length > 0 ? e.changedTouches : null)
+    if (!list) return null
+    const t = list[0]
+    const x = typeof t.offsetX === 'number' ? t.offsetX : ((t.clientX || 0) - this.canvasLeft)
+    const y = typeof t.offsetY === 'number' ? t.offsetY : ((t.clientY || 0) - this.canvasTop)
+    return { x: x, y: y }
+  },
+
+  handleTouchStart(e) {
+    const pt = this._extractPoint(e)
+    if (pt && this._engine) {
+      this._engine.handleTouchStart(pt.x, pt.y)
+      if (this._ctx) renderGameFrame(this._ctx, this._engine.state)
+    }
+  },
+
+  handleTouchMove(e) {
+    const pt = this._extractPoint(e)
+    if (pt && this._engine) {
+      this._engine.handleTouchMove(pt.x, pt.y)
+    }
+  },
+
+  handleTouchEnd() {
+    if (this._engine) {
+      this._engine.handleTouchEnd()
+      if (this._ctx) renderGameFrame(this._ctx, this._engine.state)
+    }
+  },
+
+  onCloseOverlay() {
+    this.saveConfirm = ''
+    if (this._engine) this._engine.dismissOverlay()
+  },
+
+  onBuyItem(itemId) {
+    if (this._engine) this._engine.buyShopItem(itemId)
+  },
+
+  onAcceptMission() {
+    if (this._engine) this._engine.acceptBriefing()
+  },
+
+  onRespawn() {
+    if (this._engine) this._engine.respawn()
+  },
+
+  onManualSave() {
+    if (this._engine) {
+      this._engine.manualSave()
+      this.saveConfirm = 'SAVED!'
+      setTimeout(() => {
+        this.saveConfirm = ''
+      }, 1800)
+    }
+  },
+
+  onResetSave() {
+    if (this._engine) {
+      this._engine.resetSave()
+      this.saveConfirm = 'SAVE CLEARED'
+      setTimeout(() => {
+        this.saveConfirm = ''
+      }, 1500)
+    }
+  }
+}
+</script>

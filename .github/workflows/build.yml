@@ -1,0 +1,48 @@
+name: Build Xiaomi Vela RPK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-rpk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 18
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Install aiot-toolkit
+        run: npm install -g aiot-toolkit
+
+      - name: Install Vela project dependencies
+        working-directory: vela-app
+        run: npm install
+
+      - name: Build Xiaomi Watch S5 .rpk package
+        working-directory: vela-app
+        run: npm run build
+
+      - name: Verify generated .rpk artifact
+        working-directory: vela-app
+        run: |
+          echo "Searching for generated .rpk package..."
+          find . -name "*.rpk" -ls
+
+      - name: Upload .rpk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vela-vice-watch-s5-rpk
+          path: |
+            vela-app/dist/*.rpk
+            vela-app/build/*.rpk
+            vela-app/*.rpk
+          if-no-files-found: error

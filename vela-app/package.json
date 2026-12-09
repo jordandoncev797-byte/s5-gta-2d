@@ -1,0 +1,13 @@
+{
+  "name": "vela-vice-watch-s5",
+  "version": "1.0.0",
+  "description": "Lightweight 2D top-down classic GTA-style action game for Xiaomi Watch S5 (466x466 circular AMOLED, Xiaomi Vela OS)",
+  "scripts": {
+    "build": "aiot build",
+    "release": "aiot release",
+    "watch": "aiot watch"
+  },
+  "devDependencies": {
+    "aiot-toolkit": "latest"
+  }
+}

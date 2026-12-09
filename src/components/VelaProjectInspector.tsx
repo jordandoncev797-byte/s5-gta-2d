@@ -1,0 +1,152 @@
+import React, { useState } from 'react';
+import { Check, Copy, Download } from 'lucide-react';
+
+import workflowYml from '../../.github/workflows/build.yml?raw';
+import velaPkgJson from '../../vela-app/package.json?raw';
+import velaManifestJson from '../../vela-app/src/manifest.json?raw';
+import velaAppUx from '../../vela-app/src/app.ux?raw';
+import velaIndexUx from '../../vela-app/src/pages/index/index.ux?raw';
+import velaMapJs from '../../vela-app/src/game/map.js?raw';
+import velaEntitiesJs from '../../vela-app/src/game/entities.js?raw';
+import velaMissionsJs from '../../vela-app/src/game/missions.js?raw';
+import velaEngineJs from '../../vela-app/src/game/engine.js?raw';
+import velaRendererJs from '../../vela-app/src/game/renderer.js?raw';
+import velaSaveJs from '../../vela-app/src/game/save.js?raw';
+
+export interface VelaProjectFile {
+  id: string;
+  label: string;
+  repoPath: string;
+  content: string;
+}
+
+export const VELA_PROJECT_FILES: VelaProjectFile[] = [
+  { id: 'build-yml', label: 'build.yml', repoPath: '.github/workflows/build.yml', content: workflowYml },
+  { id: 'index-ux', label: 'index.ux', repoPath: 'vela-app/src/pages/index/index.ux', content: velaIndexUx },
+  { id: 'manifest', label: 'manifest.json', repoPath: 'vela-app/src/manifest.json', content: velaManifestJson },
+  { id: 'map-js', label: 'map.js', repoPath: 'vela-app/src/game/map.js', content: velaMapJs },
+  { id: 'entities-js', label: 'entities.js', repoPath: 'vela-app/src/game/entities.js', content: velaEntitiesJs },
+  { id: 'missions-js', label: 'missions.js', repoPath: 'vela-app/src/game/missions.js', content: velaMissionsJs },
+  { id: 'engine-js', label: 'engine.js', repoPath: 'vela-app/src/game/engine.js', content: velaEngineJs },
+  { id: 'renderer-js', label: 'renderer.js', repoPath: 'vela-app/src/game/renderer.js', content: velaRendererJs },
+  { id: 'save-js', label: 'save.js', repoPath: 'vela-app/src/game/save.js', content: velaSaveJs },
+  { id: 'package-json', label: 'package.json', repoPath: 'vela-app/package.json', content: velaPkgJson },
+  { id: 'app-ux', label: 'app.ux', repoPath: 'vela-app/src/app.ux', content: velaAppUx },
+];
+
+interface VelaProjectInspectorProps {
+  onDownloadZip: () => void;
+}
+
+export const VelaProjectInspector: React.FC<VelaProjectInspectorProps> = ({ onDownloadZip }) => {
+  const [activeId, setActiveId] = useState<string>('index-ux');
+  const [copied, setCopied] = useState(false);
+
+  const activeFile = VELA_PROJECT_FILES.find((f) => f.id === activeId) ?? VELA_PROJECT_FILES[0];
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(activeFile.content).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    });
+  };
+
+  return (
+    <section id="vela-project" className="border-t border-white/10 pt-14">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 className="font-display text-3xl font-bold tracking-tight text-white">
+            Modular Xiaomi Vela OS Source &amp; GitHub Actions .rpk Build
+          </h2>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-400">
+            Split across six focused engine modules plus a thin <span className="font-mono text-slate-300">index.ux</span>{' '}
+            shell to avoid UxLoader bloat, with <span className="font-mono text-slate-300">@system.storage</span>{' '}
+            persistence and automated Node 18 + <span className="font-mono text-slate-300">aiot-toolkit</span> builds.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onDownloadZip}
+          className="inline-flex items-center gap-2 self-start rounded-lg bg-[#14181F] border border-white/12 px-4 py-2 text-sm font-medium text-white transition-colors hover:border-amber-400/50 hover:text-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Download className="h-4 w-4" />
+          <span>Download ZIP</span>
+        </button>
+      </div>
+
+      {/* Embedded Architecture & Compiler Verification Summary */}
+      <div className="mt-8 grid grid-cols-1 gap-6 border-y border-white/8 py-6 sm:grid-cols-2 lg:grid-cols-4">
+        <div>
+          <p className="text-xs font-medium text-slate-400">Vela Compiler Rules</p>
+          <p className="mt-1 text-sm font-semibold text-white">Zero CSS Pseudo-Classes</p>
+          <p className="mt-1 text-xs text-slate-400">
+            No :active, :hover, :focus, or :nth-child in .ux; 100ms canvas init in onReady().
+          </p>
+        </div>
+        <div>
+          <p className="text-xs font-medium text-slate-400">Persistence Layer</p>
+          <p className="mt-1 text-sm font-semibold text-white">@system.storage Save</p>
+          <p className="mt-1 text-xs text-slate-400">
+            Auto-saves on mission pass, shop buy, and hospital respawn; manual SAVE in Map.
+          </p>
+        </div>
+        <div>
+          <p className="text-xs font-medium text-slate-400">Fair Police AI</p>
+          <p className="mt-1 text-sm font-semibold text-white">420px+ Off-Screen Spawns</p>
+          <p className="mt-1 text-xs text-slate-400">
+            Zero rubber-banding or pop-in; Supercars outrun cruisers and cool down in 14s.
+          </p>
+        </div>
+        <div>
+          <p className="text-xs font-medium text-slate-400">Rendering Budget</p>
+          <p className="mt-1 text-sm font-semibold text-white">Culled 2D Primitives</p>
+          <p className="mt-1 text-xs text-slate-400">
+            Object pooling + 466px viewport culling keeps the full .rpk bundle tiny and 30 FPS.
+          </p>
+        </div>
+      </div>
+
+      {/* Tabbed File Inspector */}
+      <div className="mt-8 overflow-hidden rounded-xl border border-white/10 bg-[#10141B]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Vela OS modular source files">
+            {VELA_PROJECT_FILES.map((file) => {
+              const active = file.id === activeFile.id;
+              return (
+                <button
+                  key={file.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveId(file.id)}
+                  className={`rounded-md px-2.5 py-1.5 font-mono text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active ? 'bg-amber-500 text-[#0B0D10]' : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
+                  }`}
+                >
+                  {file.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-4">
+            <span className="hidden font-mono text-xs text-slate-400 lg:inline">{activeFile.repoPath}</span>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-[#181E27] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-white/20 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+          </div>
+        </div>
+
+        <pre className="max-h-[460px] overflow-auto p-5 font-mono text-xs leading-relaxed text-slate-300">
+          <code>{activeFile.content}</code>
+        </pre>
+      </div>
+    </section>
+  );
+};
