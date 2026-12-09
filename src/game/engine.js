@@ -4295,7 +4295,17 @@ export function createVelaGameEngine(hooks) {
       if (cb.onError) cb.onError('engine.render', msg)
       return { ok: false, error: msg }
     }
+    // The whole game (physics, camera CENTER=233, HUD hit-boxes, culling) stays in the 466x466
+    // logical space. On the watch the physical canvas buffer is only 233x233 (renderScale 0.5),
+    // so one uniform scale maps logical (233, 233) -> physical (116.5, 116.5); CSS scales it back up 2x.
+    const scale = (typeof cb.renderScale === 'number' && cb.renderScale > 0) ? cb.renderScale : 1
+    let scaled = false
     try {
+      if (scale !== 1) {
+        ctx.save()
+        ctx.scale(scale, scale)
+        scaled = true
+      }
       const res = renderGameFrame(ctx, state)
       if (res && res.ok === false && res.error) {
         if (cb.onError) cb.onError('engine.render', res.error)
@@ -4310,6 +4320,14 @@ export function createVelaGameEngine(hooks) {
       }
       if (cb.onError) cb.onError('engine.render', err)
       return { ok: false, error: msg }
+    } finally {
+      if (scaled) {
+        try {
+          ctx.restore()
+        } catch (restoreErr) {
+          // Ignore
+        }
+      }
     }
   }
 
