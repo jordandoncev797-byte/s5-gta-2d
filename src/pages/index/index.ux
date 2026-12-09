@@ -1,14 +1,21 @@
 <template>
   <stack class="watch-root">
-    <!-- Single 466x466 High-Performance Game & Map Canvas (always mounted, sized via CSS 466x466) -->
-    <canvas
-      id="gameCanvas"
-      class="game-canvas"
-      @touchstart="handleTouchStart"
-      @touchmove="handleTouchMove"
-      @touchend="handleTouchEnd"
-      @touchcancel="handleTouchEnd"
-    ></canvas>
+    <!-- Single 466x466 Game & Map Canvas.
+         Vela needs: explicit bitmap width/height attributes + CSS size, and a plain flex <div>
+         parent (not a direct <stack> child) so the native canvas buffer gets a non-zero size. -->
+    <div class="canvas-host">
+      <canvas
+        id="gameCanvas"
+        class="game-canvas"
+        width="466"
+        height="466"
+        if="{{ canvasMounted }}"
+        @touchstart="handleTouchStart"
+        @touchmove="handleTouchMove"
+        @touchend="handleTouchEnd"
+        @touchcancel="handleTouchEnd"
+      ></canvas>
+    </div>
 
     <!-- Full-Screen Map Controls Overlay (Game Loop Paused) -->
     <div class="map-controls" if="{{ isMapMode }}">
@@ -85,6 +92,12 @@
   width: 466px;
   height: 466px;
   background-color: #12263a;
+}
+
+.canvas-host {
+  width: 466px;
+  height: 466px;
+  flex-direction: column;
 }
 
 .game-canvas {
@@ -297,6 +310,7 @@ import { SHOP_ITEMS } from '../../game/entities.js'
 
 export default {
   private: {
+    canvasMounted: true,
     canvasLeft: 0,
     canvasTop: 0,
     saveConfirm: '',
@@ -350,10 +364,18 @@ export default {
     this._initTimeout = null
     this._initInProgress = false
     this._initAttempt = 0
+    this._remountCount = 0
+    this._lastCanvasInfo = ''
     this._savedLoaded = false
     this._lastTime = 0
     this._engine = null
+    // The game engine (map, sprite caches, entity pools) is deliberately NOT built here.
+    // On the watch the 466x466 native canvas buffer must be allocated first; building the
+    // engine beforehand can exhaust the app heap and make getContext('2d') return null.
+  },
 
+  _ensureEngine() {
+    if (this._engine) return true
     try {
       this._engine = createVelaGameEngine({
         onStateChange: (snap) => {
@@ -365,8 +387,11 @@ export default {
         }
       })
       this._syncUi(this._engine.getUiSnapshot())
+      return true
     } catch (err) {
-      this._reportError('onInit', err)
+      this._engine = null
+      this._reportError('engineInit', err)
+      return false
     }
   },
 
@@ -389,11 +414,26 @@ export default {
     this._clearInitTimer()
     this._initInProgress = true
     this._initAttempt = 0
+    this.canvasMounted = true
 
-    // Wait 150ms for initial native surface mount, then poll up to 15 attempts
+    // Give the native canvas one layout pass, then poll up to 15 attempts
     this._initTimeout = setTimeout(() => {
       this._pollCanvasContext()
-    }, 150)
+    }, 50)
+  },
+
+  // Destroy and re-create the native <canvas> node (via if="{{ canvasMounted }}"), then poll again.
+  _remountCanvas() {
+    this._clearInitTimer()
+    this._initInProgress = true
+    this.canvasMounted = false
+    this._initTimeout = setTimeout(() => {
+      this.canvasMounted = true
+      this._initAttempt = 0
+      this._initTimeout = setTimeout(() => {
+        this._pollCanvasContext()
+      }, 150)
+    }, 100)
   },
 
   _pollCanvasContext() {
@@ -415,6 +455,9 @@ export default {
       if (canvas && typeof canvas.getContext === 'function') {
         ctx = canvas.getContext('2d')
       }
+      this._lastCanvasInfo = canvas
+        ? ('getContext:' + typeof canvas.getContext)
+        : 'no element'
     } catch (err) {
       lastErr = err
     }
@@ -422,8 +465,12 @@ export default {
     if (ctx) {
       this._initInProgress = false
       this._ctx = ctx
+      this._remountCount = 0
       this.hasError = false
       this.errorMessage = ''
+
+      // Build the engine only now that the canvas buffer exists
+      if (!this._ensureEngine()) return
 
       if (canvas && typeof canvas.getBoundingClientRect === 'function') {
         try {
@@ -461,13 +508,21 @@ export default {
       return
     }
 
+    // One automatic native re-mount before giving up (recovers a surface that failed to allocate)
+    if (this._remountCount < 1) {
+      this._remountCount += 1
+      this._remountCanvas()
+      return
+    }
+
     this._initInProgress = false
+    const info = ' [' + this._lastCanvasInfo + ', remounts:' + this._remountCount + ']'
     if (lastErr) {
-      this._reportError('onReady', lastErr)
+      this._reportError('canvasInit', lastErr)
     } else if (!canvas) {
-      this._reportError('onReady', 'gameCanvas element not found after 15 attempts')
+      this._reportError('canvasInit', 'gameCanvas element not found' + info)
     } else {
-      this._reportError('onReady', 'canvas.getContext("2d") returned null after 15 attempts')
+      this._reportError('canvasInit', 'canvas.getContext("2d") returned null' + info)
     }
   },
 
@@ -551,11 +606,10 @@ export default {
   onRetryInit() {
     this.hasError = false
     this.errorMessage = ''
+    this.stopLoop()
     this._ctx = null
-    if (!this._engine) {
-      this.onInit()
-    }
-    this._beginCanvasInit(true)
+    this._remountCount = 1
+    this._remountCanvas()
   },
 
   _extractPoint(e) {
