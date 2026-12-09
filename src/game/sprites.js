@@ -1,40 +1,11 @@
 // Lightweight Procedural Pixel-Art Sprite Atlas for Xiaomi Watch S5 (Vela OS, 466x466)
-// Zero external image files -> keeps .rpk bundle tiny (< 5 MB) while delivering crisp GTA 1 retro pixel art!
-// - Uses offscreen <canvas> / OffscreenCanvas caching with imageSmoothingEnabled = false when supported.
-// - Automatically falls back to pre-baked integer pixel-rect command lists on embedded QuickJS without DOM.
+// Zero external image files and zero browser DOM/document APIs -> runs natively on Xiaomi Vela OS Quick App!
+// - Pre-bakes compact integer pixel-rect command lists cached in memory and draws directly onto the main 2D ctx.
 // - Supports 9 vehicle classes x 5 turning lean/tilt frames (-2..+2) and multi-frame character animations.
 
 const VEHICLE_CACHE = {}
 const CHAR_CACHE = {}
 const PROP_CACHE = {}
-
-function createOffscreenBuffer(w, h) {
-  try {
-    if (typeof OffscreenCanvas !== 'undefined') {
-      const oc = new OffscreenCanvas(w, h)
-      const octx = oc.getContext('2d')
-      if (octx) {
-        try { octx.imageSmoothingEnabled = false } catch (e) {}
-        return { canvas: oc, ctx: octx }
-      }
-    }
-  } catch (e) {}
-
-  try {
-    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
-      const c = document.createElement('canvas')
-      c.width = w
-      c.height = h
-      const octx = c.getContext('2d')
-      if (octx) {
-        try { octx.imageSmoothingEnabled = false } catch (e) {}
-        return { canvas: c, ctx: octx }
-      }
-    }
-  } catch (e) {}
-
-  return null
-}
 
 // Color hex helper for pixel-art shading (QuickJS safe, zero allocations)
 function shadeHex(hex, delta) {
@@ -52,7 +23,7 @@ function shadeHex(hex, delta) {
   return '#' + hr + hg + hb
 }
 
-// Build a crisp pixel-art command buffer + optional offscreen canvas image
+// Build a crisp pre-baked pixel-art command buffer for direct 2D ctx drawing (no document/offscreen canvas!)
 function compilePixelSprite(w, h, drawFn) {
   const cmds = []
   const builder = {
@@ -70,41 +41,23 @@ function compilePixelSprite(w, h, drawFn) {
   }
 
   drawFn(builder, w, h)
-
-  const buf = createOffscreenBuffer(w, h)
-  if (buf) {
-    for (let i = 0; i < cmds.length; i++) {
-      const cmd = cmds[i]
-      buf.ctx.fillStyle = cmd.c
-      buf.ctx.fillRect(cmd.x, cmd.y, cmd.w, cmd.h)
-    }
-    return { w: w, h: h, canvas: buf.canvas, cmds: cmds }
-  }
-
-  return { w: w, h: h, canvas: null, cmds: cmds }
+  return { w: w, h: h, cmds: cmds }
 }
 
 export function blitSpriteCentered(ctx, sprite, scale) {
-  if (!sprite) return
+  if (!ctx || !sprite) return
   const s = scale || 1
-  const dw = sprite.w * s
-  const dh = sprite.h * s
-  const ox = -dw * 0.5
-  const oy = -dh * 0.5
-
-  if (sprite.canvas) {
-    try {
-      ctx.drawImage(sprite.canvas, ox, oy, dw, dh)
-      return
-    } catch (e) {
-      // Fall back to direct integer rects if host canvas rejects offscreen drawImage
-    }
-  }
+  const ox = -(sprite.w * s) * 0.5
+  const oy = -(sprite.h * s) * 0.5
 
   const cmds = sprite.cmds
+  let lastColor = ''
   for (let i = 0; i < cmds.length; i++) {
     const c = cmds[i]
-    ctx.fillStyle = c.c
+    if (c.c !== lastColor) {
+      ctx.fillStyle = c.c
+      lastColor = c.c
+    }
     ctx.fillRect(ox + c.x * s, oy + c.y * s, c.w * s, c.h * s)
   }
 }

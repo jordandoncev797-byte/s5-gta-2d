@@ -1,11 +1,9 @@
 <template>
   <stack class="watch-root">
-    <!-- Single 466x466 High-Performance Game & Map Canvas with explicit width/height attributes -->
+    <!-- Single 466x466 High-Performance Game & Map Canvas (always mounted, sized via CSS 466x466) -->
     <canvas
       id="gameCanvas"
       class="game-canvas"
-      width="466"
-      height="466"
       @touchstart="handleTouchStart"
       @touchmove="handleTouchMove"
       @touchend="handleTouchEnd"
@@ -350,6 +348,9 @@ export default {
     this._ctx = null
     this._timer = null
     this._initTimeout = null
+    this._initInProgress = false
+    this._initAttempt = 0
+    this._savedLoaded = false
     this._lastTime = 0
     this._engine = null
 
@@ -370,40 +371,61 @@ export default {
   },
 
   onReady() {
-    // 100ms delay ensures Xiaomi Vela OS canvas surface initializes reliably
-    this._initTimeout = setTimeout(() => {
-      this._initCanvasAndStart()
-    }, 100)
+    this._beginCanvasInit(false)
   },
 
-  _initCanvasAndStart() {
+  _clearInitTimer() {
+    if (this._initTimeout) {
+      clearTimeout(this._initTimeout)
+      this._initTimeout = null
+    }
+    this._initInProgress = false
+  },
+
+  _beginCanvasInit(forceRestart) {
+    if (this._ctx && !forceRestart) return
+    if (this._initInProgress && !forceRestart) return
+
+    this._clearInitTimer()
+    this._initInProgress = true
+    this._initAttempt = 0
+
+    // Wait 150ms for initial native surface mount, then poll up to 15 attempts
+    this._initTimeout = setTimeout(() => {
+      this._pollCanvasContext()
+    }, 150)
+  },
+
+  _pollCanvasContext() {
+    this._initTimeout = null
+    if (this._ctx) {
+      this._initInProgress = false
+      return
+    }
+
+    const maxAttempts = 15
+    this._initAttempt += 1
+
+    let canvas = null
+    let ctx = null
+    let lastErr = null
+
     try {
-      const canvas = this.$element('gameCanvas')
-      if (!canvas) {
-        this._reportError('onReady', 'gameCanvas element not found')
-        return
+      canvas = this.$element('gameCanvas')
+      if (canvas && typeof canvas.getContext === 'function') {
+        ctx = canvas.getContext('2d')
       }
+    } catch (err) {
+      lastErr = err
+    }
 
-      if (typeof canvas.width === 'number' || canvas.width === undefined) {
-        try {
-          canvas.width = 466
-          canvas.height = 466
-        } catch (e) {
-          // Some Vela builds treat width/height as read-only attributes
-        }
-      }
-
-      const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null
-      if (!ctx) {
-        this._reportError('onReady', 'canvas.getContext("2d") returned null')
-        return
-      }
-
+    if (ctx) {
+      this._initInProgress = false
       this._ctx = ctx
       this.hasError = false
       this.errorMessage = ''
 
-      if (typeof canvas.getBoundingClientRect === 'function') {
+      if (canvas && typeof canvas.getBoundingClientRect === 'function') {
         try {
           canvas.getBoundingClientRect({
             success: (rect) => {
@@ -421,13 +443,31 @@ export default {
       // Immediately render Frame 1 (#12263a ocean/ground + center marker + title) before storage loads
       this._safeRender()
 
-      // Safely load persisted save from @system.storage
-      this.loadSavedState()
+      // Safely load persisted save from @system.storage once
+      if (!this._savedLoaded) {
+        this._savedLoaded = true
+        this.loadSavedState()
+      }
 
       // Start ~30 FPS loop
       this.startLoop()
-    } catch (err) {
-      this._reportError('onReady', err)
+      return
+    }
+
+    if (this._initAttempt < maxAttempts) {
+      this._initTimeout = setTimeout(() => {
+        this._pollCanvasContext()
+      }, 150)
+      return
+    }
+
+    this._initInProgress = false
+    if (lastErr) {
+      this._reportError('onReady', lastErr)
+    } else if (!canvas) {
+      this._reportError('onReady', 'gameCanvas element not found after 15 attempts')
+    } else {
+      this._reportError('onReady', 'canvas.getContext("2d") returned null after 15 attempts')
     }
   },
 
@@ -458,20 +498,25 @@ export default {
   },
 
   onShow() {
-    if (this._ctx && !this._timer && !this.hasError) {
-      this.startLoop()
+    if (this._ctx) {
+      if (!this._timer && !this.hasError) {
+        this.startLoop()
+      }
+      this._safeRender()
+    } else if (!this.hasError) {
+      this._beginCanvasInit(false)
     }
   },
 
   onHide() {
     this.stopLoop()
+    if (!this._ctx) {
+      this._clearInitTimer()
+    }
   },
 
   onDestroy() {
-    if (this._initTimeout) {
-      clearTimeout(this._initTimeout)
-      this._initTimeout = null
-    }
+    this._clearInitTimer()
     this.stopLoop()
   },
 
@@ -506,10 +551,11 @@ export default {
   onRetryInit() {
     this.hasError = false
     this.errorMessage = ''
+    this._ctx = null
     if (!this._engine) {
       this.onInit()
     }
-    this._initCanvasAndStart()
+    this._beginCanvasInit(true)
   },
 
   _extractPoint(e) {
