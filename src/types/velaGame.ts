@@ -28,7 +28,11 @@ export interface VelaUiSnapshot {
   weaponName: string;
   weaponAmmo: number;
   ownedWeapons: string[];
+  boughtWeapons?: string[];
+  lootedWeapons?: string[];
   ammo: Record<string, number>;
+  timeOfDay?: number;
+  clockText?: string;
   inVehicle: boolean;
   vehicleName: string;
   speedKmh: number;
@@ -40,6 +44,9 @@ export interface VelaUiSnapshot {
   pendingBriefing: MissionSummary | null;
   toastText: string;
   hasSavedGame: boolean;
+  shopItems?: ShopItem[];
+  payAndSprayCost?: number;
+  respawnFee?: number;
 }
 
 export interface ShopItem {
@@ -53,6 +60,8 @@ export interface ShopItem {
 export interface VelaEngineHandle {
   state: { mode: string };
   update: (dt: number) => void;
+  render: (ctx: CanvasRenderingContext2D | null) => { ok: boolean; error: string | null };
+  loadSavedState: (onError?: (err: unknown) => void) => void;
   handleTouchStart: (x: number, y: number) => void;
   handleTouchMove: (x: number, y: number) => void;
   handleTouchEnd: () => void;

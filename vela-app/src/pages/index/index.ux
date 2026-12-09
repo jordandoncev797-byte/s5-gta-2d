@@ -1,9 +1,11 @@
 <template>
   <stack class="watch-root">
-    <!-- Single 466x466 High-Performance Game & Map Canvas -->
+    <!-- Single 466x466 High-Performance Game & Map Canvas with explicit width/height attributes -->
     <canvas
       id="gameCanvas"
       class="game-canvas"
+      width="466"
+      height="466"
       @touchstart="handleTouchStart"
       @touchmove="handleTouchMove"
       @touchend="handleTouchEnd"
@@ -11,8 +13,8 @@
     ></canvas>
 
     <!-- Full-Screen Map Controls Overlay (Game Loop Paused) -->
-    <div class="map-controls" if="{{ ui.mode === 'MAP' }}">
-      <text class="map-toast" if="{{ saveConfirm }}">{{ saveConfirm }}</text>
+    <div class="map-controls" if="{{ isMapMode }}">
+      <text class="map-toast" if="{{ hasSaveConfirm }}">{{ saveConfirm }}</text>
       <div class="map-btn-row">
         <div class="btn-amber" @click="onManualSave">
           <text class="btn-dark-text">SAVE</text>
@@ -27,9 +29,9 @@
     </div>
 
     <!-- Interactive Weapon Shop Overlay (Ammu-Shop) -->
-    <div class="overlay-panel" if="{{ ui.mode === 'SHOP' }}">
+    <div class="overlay-panel" if="{{ isShopMode }}">
       <text class="panel-title">AMMU-SHOP</text>
-      <text class="panel-cash">${{ ui.cash }}</text>
+      <text class="panel-cash">${{ cash }}</text>
       <list class="shop-list">
         <list-item type="shopItem" class="shop-row" for="{{ shopItems }}" @click="onBuyItem($item.id)">
           <div class="shop-info">
@@ -45,10 +47,10 @@
     </div>
 
     <!-- Mission Briefing Overlay -->
-    <div class="overlay-panel" if="{{ ui.mode === 'BRIEFING' && ui.pendingBriefing }}">
-      <text class="panel-title">M{{ ui.pendingBriefing.id }}: {{ ui.pendingBriefing.title }}</text>
-      <text class="brief-body">{{ ui.pendingBriefing.brief }}</text>
-      <text class="panel-cash">REWARD ${{ ui.pendingBriefing.reward }}</text>
+    <div class="overlay-panel" if="{{ isBriefingMode }}">
+      <text class="panel-title">{{ briefingTitle }}</text>
+      <text class="brief-body">{{ briefingBody }}</text>
+      <text class="panel-cash">REWARD ${{ briefingReward }}</text>
       <div class="map-btn-row">
         <div class="btn-amber" @click="onAcceptMission">
           <text class="btn-dark-text">ACCEPT</text>
@@ -60,12 +62,21 @@
     </div>
 
     <!-- Wasted / Busted Screen -->
-    <div class="overlay-panel" if="{{ ui.mode === 'GAME_OVER' }}">
-      <text class="end-title">{{ ui.endReason }}</text>
-      <text class="brief-body">Respawn at Hospital (-$100 fee)</text>
-      <text class="panel-cash">CASH ${{ ui.cash }}</text>
+    <div class="overlay-panel" if="{{ isGameOverMode }}">
+      <text class="end-title">{{ endReason }}</text>
+      <text class="brief-body">{{ respawnNote }}</text>
+      <text class="panel-cash">CASH ${{ cash }}</text>
       <div class="btn-play-again" @click="onRespawn">
         <text class="btn-play-text">PLAY AGAIN</text>
+      </div>
+    </div>
+
+    <!-- Visible Runtime Error Overlay (prevents silent black screen on any failure) -->
+    <div class="error-panel" if="{{ hasError }}">
+      <text class="error-title">VELA ENGINE ERROR</text>
+      <text class="error-msg">{{ errorMessage }}</text>
+      <div class="btn-amber" @click="onRetryInit">
+        <text class="btn-dark-text">RETRY</text>
       </div>
     </div>
   </stack>
@@ -75,7 +86,7 @@
 .watch-root {
   width: 466px;
   height: 466px;
-  background-color: #000000;
+  background-color: #12263a;
 }
 
 .game-canvas {
@@ -117,6 +128,32 @@
   padding-right: 52px;
   padding-top: 46px;
   padding-bottom: 44px;
+}
+
+.error-panel {
+  width: 466px;
+  height: 466px;
+  background-color: rgba(24, 16, 20, 0.94);
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding-left: 48px;
+  padding-right: 48px;
+}
+
+.error-title {
+  font-size: 20px;
+  font-weight: bold;
+  color: #f87171;
+  text-align: center;
+  margin-bottom: 10px;
+}
+
+.error-msg {
+  font-size: 14px;
+  color: #fecaca;
+  text-align: center;
+  margin-bottom: 18px;
 }
 
 .panel-title {
@@ -258,7 +295,6 @@
 
 <script>
 import { createVelaGameEngine } from '../../game/engine.js'
-import { renderGameFrame } from '../../game/renderer.js'
 import { SHOP_ITEMS } from '../../game/entities.js'
 
 export default {
@@ -266,12 +302,47 @@ export default {
     canvasLeft: 0,
     canvasTop: 0,
     saveConfirm: '',
+    hasSaveConfirm: false,
     shopItems: SHOP_ITEMS,
-    ui: {
-      mode: 'TITLE',
-      endReason: '',
-      cash: 250,
-      pendingBriefing: null
+    cash: 250,
+    endReason: '',
+    respawnNote: 'Respawn at Hospital (-$60 fee)',
+    briefingTitle: '',
+    briefingBody: '',
+    briefingReward: 0,
+    isMapMode: false,
+    isShopMode: false,
+    isBriefingMode: false,
+    isGameOverMode: false,
+    hasError: false,
+    errorMessage: ''
+  },
+
+  _reportError(stage, err) {
+    const msg = err && err.message ? err.message : String(err)
+    this.hasError = true
+    this.errorMessage = stage + ': ' + msg
+  },
+
+  _syncUi(snap) {
+    if (!snap) return
+    this.cash = snap.cash || 0
+    this.endReason = snap.endReason || ''
+    if (Array.isArray(snap.shopItems)) {
+      this.shopItems = snap.shopItems
+    }
+    const fee = typeof snap.respawnFee === 'number' ? snap.respawnFee : 80
+    this.respawnNote = snap.endReason === 'BUSTED'
+      ? ('Released from VPD (-$' + fee + ' bail)')
+      : ('Respawn at Hospital (-$' + fee + ' fee)')
+    this.isMapMode = snap.mode === 'MAP'
+    this.isShopMode = snap.mode === 'SHOP'
+    this.isBriefingMode = snap.mode === 'BRIEFING' && !!snap.pendingBriefing
+    this.isGameOverMode = snap.mode === 'GAME_OVER'
+    if (snap.pendingBriefing) {
+      this.briefingTitle = 'M' + snap.pendingBriefing.id + ': ' + snap.pendingBriefing.title
+      this.briefingBody = snap.pendingBriefing.brief
+      this.briefingReward = snap.pendingBriefing.reward
     }
   },
 
@@ -280,42 +351,114 @@ export default {
     this._timer = null
     this._initTimeout = null
     this._lastTime = 0
-    this._engine = createVelaGameEngine({
-      onStateChange: (snap) => {
-        this.ui = snap
-        if (this._ctx) {
-          renderGameFrame(this._ctx, this._engine.state)
+    this._engine = null
+
+    try {
+      this._engine = createVelaGameEngine({
+        onStateChange: (snap) => {
+          this._syncUi(snap)
+          this._safeRender()
+        },
+        onError: (stage, err) => {
+          this._reportError(stage, err)
         }
-      }
-    })
-    this.ui = this._engine.getUiSnapshot()
+      })
+      this._syncUi(this._engine.getUiSnapshot())
+    } catch (err) {
+      this._reportError('onInit', err)
+    }
   },
 
   onReady() {
     // 100ms delay ensures Xiaomi Vela OS canvas surface initializes reliably
     this._initTimeout = setTimeout(() => {
-      const canvas = this.$element('gameCanvas')
-      if (!canvas) return
-      this._ctx = canvas.getContext('2d')
-      if (canvas.getBoundingClientRect) {
-        canvas.getBoundingClientRect({
-          success: (rect) => {
-            if (rect) {
-              this.canvasLeft = rect.left || 0
-              this.canvasTop = rect.top || 0
-            }
-          }
-        })
-      }
-      if (this._ctx) {
-        renderGameFrame(this._ctx, this._engine.state)
-      }
-      this.startLoop()
+      this._initCanvasAndStart()
     }, 100)
   },
 
+  _initCanvasAndStart() {
+    try {
+      const canvas = this.$element('gameCanvas')
+      if (!canvas) {
+        this._reportError('onReady', 'gameCanvas element not found')
+        return
+      }
+
+      if (typeof canvas.width === 'number' || canvas.width === undefined) {
+        try {
+          canvas.width = 466
+          canvas.height = 466
+        } catch (e) {
+          // Some Vela builds treat width/height as read-only attributes
+        }
+      }
+
+      const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null
+      if (!ctx) {
+        this._reportError('onReady', 'canvas.getContext("2d") returned null')
+        return
+      }
+
+      this._ctx = ctx
+      this.hasError = false
+      this.errorMessage = ''
+
+      if (typeof canvas.getBoundingClientRect === 'function') {
+        try {
+          canvas.getBoundingClientRect({
+            success: (rect) => {
+              if (rect) {
+                this.canvasLeft = rect.left || 0
+                this.canvasTop = rect.top || 0
+              }
+            }
+          })
+        } catch (rectErr) {
+          // Non-fatal; defaults to (0, 0)
+        }
+      }
+
+      // Immediately render Frame 1 (#12263a ocean/ground + center marker + title) before storage loads
+      this._safeRender()
+
+      // Safely load persisted save from @system.storage
+      this.loadSavedState()
+
+      // Start ~30 FPS loop
+      this.startLoop()
+    } catch (err) {
+      this._reportError('onReady', err)
+    }
+  },
+
+  loadSavedState() {
+    try {
+      if (this._engine && typeof this._engine.loadSavedState === 'function') {
+        this._engine.loadSavedState((err) => {
+          if (err) {
+            this._reportError('loadSavedState', err)
+          }
+        })
+      }
+    } catch (err) {
+      this._reportError('loadSavedState', err)
+    }
+  },
+
+  _safeRender() {
+    if (!this._ctx || !this._engine) return
+    try {
+      const res = this._engine.render(this._ctx)
+      if (res && res.ok === false && res.error) {
+        this._reportError('render', res.error)
+      }
+    } catch (err) {
+      this._reportError('render', err)
+    }
+  },
+
   onShow() {
-    if (this._ctx && !this._timer) {
+    if (this._ctx && !this._timer && !this.hasError) {
       this.startLoop()
     }
   },
@@ -336,13 +479,19 @@ export default {
     this.stopLoop()
     this._lastTime = Date.now()
     this._timer = setInterval(() => {
+      if (!this._engine || !this._ctx || this.hasError) return
       const now = Date.now()
       const dt = Math.min(0.05, (now - this._lastTime) / 1000)
       this._lastTime = now
-      if (!this._engine || !this._ctx) return
-      if (this._engine.state.mode === 'PLAYING') {
-        this._engine.update(dt)
-        renderGameFrame(this._ctx, this._engine.state)
+
+      try {
+        if (this._engine.state.mode === 'PLAYING') {
+          this._engine.update(dt)
+          this._safeRender()
+        }
+      } catch (err) {
+        this.stopLoop()
+        this._reportError('update', err)
       }
     }, 33)
   },
@@ -352,6 +501,15 @@ export default {
       clearInterval(this._timer)
       this._timer = null
     }
+  },
+
+  onRetryInit() {
+    this.hasError = false
+    this.errorMessage = ''
+    if (!this._engine) {
+      this.onInit()
+    }
+    this._initCanvasAndStart()
   },
 
   _extractPoint(e) {
@@ -366,29 +524,42 @@ export default {
   },
 
   handleTouchStart(e) {
-    const pt = this._extractPoint(e)
-    if (pt && this._engine) {
-      this._engine.handleTouchStart(pt.x, pt.y)
-      if (this._ctx) renderGameFrame(this._ctx, this._engine.state)
+    try {
+      const pt = this._extractPoint(e)
+      if (pt && this._engine) {
+        this._engine.handleTouchStart(pt.x, pt.y)
+        this._safeRender()
+      }
+    } catch (err) {
+      this._reportError('touchStart', err)
     }
   },
 
   handleTouchMove(e) {
-    const pt = this._extractPoint(e)
-    if (pt && this._engine) {
-      this._engine.handleTouchMove(pt.x, pt.y)
+    try {
+      const pt = this._extractPoint(e)
+      if (pt && this._engine) {
+        this._engine.handleTouchMove(pt.x, pt.y)
+      }
+    } catch (err) {
+      this._reportError('touchMove', err)
     }
   },
 
   handleTouchEnd() {
-    if (this._engine) {
-      this._engine.handleTouchEnd()
-      if (this._ctx) renderGameFrame(this._ctx, this._engine.state)
+    try {
+      if (this._engine) {
+        this._engine.handleTouchEnd()
+        this._safeRender()
+      }
+    } catch (err) {
+      this._reportError('touchEnd', err)
     }
   },
 
   onCloseOverlay() {
     this.saveConfirm = ''
+    this.hasSaveConfirm = false
     if (this._engine) this._engine.dismissOverlay()
   },
 
@@ -408,8 +579,10 @@ export default {
     if (this._engine) {
       this._engine.manualSave()
       this.saveConfirm = 'SAVED!'
+      this.hasSaveConfirm = true
       setTimeout(() => {
         this.saveConfirm = ''
+        this.hasSaveConfirm = false
       }, 1800)
     }
   },
@@ -418,8 +591,10 @@ export default {
     if (this._engine) {
       this._engine.resetSave()
       this.saveConfirm = 'SAVE CLEARED'
+      this.hasSaveConfirm = true
       setTimeout(() => {
         this.saveConfirm = ''
+        this.hasSaveConfirm = false
       }, 1500)
     }
   }

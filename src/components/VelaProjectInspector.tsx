@@ -59,9 +59,10 @@ export const VelaProjectInspector: React.FC<VelaProjectInspectorProps> = ({ onDo
             Modular Xiaomi Vela OS Source &amp; GitHub Actions .rpk Build
           </h2>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-400">
-            Split across six focused engine modules plus a thin <span className="font-mono text-slate-300">index.ux</span>{' '}
-            shell to avoid UxLoader bloat, with <span className="font-mono text-slate-300">@system.storage</span>{' '}
-            persistence and automated Node 18 + <span className="font-mono text-slate-300">aiot-toolkit</span> builds.
+            Split across seven focused engine modules plus a thin <span className="font-mono text-slate-300">index.ux</span>{' '}
+            shell to avoid UxLoader bloat, with procedural pixel-art sprite caching, GTA 1 pseudo-3D buildings,{' '}
+            <span className="font-mono text-slate-300">@system.storage</span> persistence, and Node 18 +{' '}
+            <span className="font-mono text-slate-300">aiot-toolkit</span> builds.
           </p>
         </div>
 
@@ -92,17 +93,17 @@ export const VelaProjectInspector: React.FC<VelaProjectInspectorProps> = ({ onDo
           </p>
         </div>
         <div>
-          <p className="text-xs font-medium text-slate-400">Fair Police AI</p>
-          <p className="mt-1 text-sm font-semibold text-white">420px+ Off-Screen Spawns</p>
+          <p className="text-xs font-medium text-slate-400">Solid OBB Physics</p>
+          <p className="mt-1 text-sm font-semibold text-white">Zero Pass-Through</p>
           <p className="mt-1 text-xs text-slate-400">
-            Zero rubber-banding or pop-in; Supercars outrun cruisers and cool down in 14s.
+            Multi-pass SAT OBB &amp; 3-circle wall collisions separate cars, player, and peds before render.
           </p>
         </div>
         <div>
-          <p className="text-xs font-medium text-slate-400">Rendering Budget</p>
-          <p className="mt-1 text-sm font-semibold text-white">Culled 2D Primitives</p>
+          <p className="text-xs font-medium text-slate-400">Rendering Engine</p>
+          <p className="mt-1 text-sm font-semibold text-white">Pseudo-3D Pixel Atlas</p>
           <p className="mt-1 text-xs text-slate-400">
-            Object pooling + 466px viewport culling keeps the full .rpk bundle tiny and 30 FPS.
+            Offscreen pixel sprites with 5-frame turn lean, 3D building extrusion, and 466px culling.
           </p>
         </div>
       </div>

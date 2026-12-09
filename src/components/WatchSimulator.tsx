@@ -1,12 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Map, Play, Save, ShoppingBag, Volume2, VolumeX } from 'lucide-react';
-// Directly execute the exact modular Xiaomi Vela OS game engine & renderer!
+// Directly execute the exact modular Xiaomi Vela OS game engine & renderer
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore JS module inside vela-app
 import { SCREEN_SIZE, createVelaGameEngine } from '../../vela-app/src/game/engine.js';
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore JS module inside vela-app
-import { renderGameFrame } from '../../vela-app/src/game/renderer.js';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore JS module inside vela-app
 import { SHOP_ITEMS } from '../../vela-app/src/game/entities.js';
@@ -26,37 +23,96 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
   const [soundOn, setSoundOn] = useState(true);
   const [saveToast, setSaveToast] = useState('');
   const [ui, setUi] = useState<VelaUiSnapshot | null>(null);
+  const [runtimeError, setRuntimeError] = useState<string>('');
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
-    const engine = createVelaGameEngine({
-      sound: (type: string) => {
-        if (type === 'shoot') soundFX.shoot(false);
-        else if (type === 'smg') soundFX.shoot(true);
-        else if (type === 'shotgun') soundFX.shotgun();
-        else if (type === 'melee') soundFX.melee();
-        else if (type === 'horn') soundFX.horn();
-        else if (type === 'hijack') soundFX.hijack();
-        else if (type === 'explosion') soundFX.explosion();
-        else if (type === 'pickup') soundFX.pickup();
-        else if (type === 'hit') soundFX.hit();
-        else if (type === 'mission') soundFX.mission();
-        else if (type === 'wasted') soundFX.gameOver(false);
-        else if (type === 'busted') soundFX.gameOver(true);
-      },
-      onStateChange: (snap: VelaUiSnapshot) => {
-        setUi(snap);
-        onHudChange(snap);
-        const ctx = canvasRef.current?.getContext('2d');
-        if (ctx) renderGameFrame(ctx, engine.state);
-      },
-    }) as unknown as VelaEngineHandle;
-    engineRef.current = engine;
-    const initSnap = engine.getUiSnapshot();
-    setUi(initSnap);
-    onHudChange(initSnap);
+    setRuntimeError('');
+    let rafId = 0;
+    let engine: VelaEngineHandle | null = null;
+    let ctx: CanvasRenderingContext2D | null = null;
+
+    const reportError = (stage: string, err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRuntimeError(`${stage}: ${msg}`);
+    };
+
+    try {
+      const canvas = canvasRef.current;
+      if (!canvas) {
+        reportError('onReady', 'Canvas element missing');
+        return;
+      }
+
+      ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reportError('onReady', 'canvas.getContext("2d") returned null');
+        return;
+      }
+
+      // Guarantee immediate visible Frame 1 background (#12263a) + center marker before engine boot
+      ctx.fillStyle = '#12263a';
+      ctx.fillRect(0, 0, SCREEN_SIZE, SCREEN_SIZE);
+
+      engine = createVelaGameEngine({
+        sound: (type: string) => {
+          if (type === 'shoot') soundFX.shoot(false);
+          else if (type === 'smg') soundFX.shoot(true);
+          else if (type === 'shotgun') soundFX.shotgun();
+          else if (type === 'melee') soundFX.melee();
+          else if (type === 'horn') soundFX.horn();
+          else if (type === 'hijack') soundFX.hijack();
+          else if (type === 'explosion') soundFX.explosion();
+          else if (type === 'pickup') soundFX.pickup();
+          else if (type === 'hit') soundFX.hit();
+          else if (type === 'mission') soundFX.mission();
+          else if (type === 'wasted') soundFX.gameOver(false);
+          else if (type === 'busted') soundFX.gameOver(true);
+        },
+        onStateChange: (snap: VelaUiSnapshot) => {
+          setUi(snap);
+          onHudChange(snap);
+          if (ctx && engine) {
+            try {
+              const res = engine.render(ctx);
+              if (res && !res.ok && res.error) reportError('render', res.error);
+            } catch (renderErr) {
+              reportError('render', renderErr);
+            }
+          }
+        },
+        onError: (stage: string, err: unknown) => {
+          reportError(stage, err);
+        },
+      }) as unknown as VelaEngineHandle;
+
+      engineRef.current = engine;
+      const initSnap = engine.getUiSnapshot();
+      setUi(initSnap);
+      onHudChange(initSnap);
+
+      // Frame 1 immediate render
+      try {
+        const res = engine.render(ctx);
+        if (res && !res.ok && res.error) reportError('render', res.error);
+      } catch (renderErr) {
+        reportError('render', renderErr);
+      }
+
+      // Safely load saved state inside try/catch
+      try {
+        engine.loadSavedState((loadErr) => {
+          if (loadErr) reportError('loadSavedState', loadErr);
+        });
+      } catch (loadErr) {
+        reportError('loadSavedState', loadErr);
+      }
+    } catch (initErr) {
+      reportError('onReady', initErr);
+      return;
+    }
 
     // Fixed ~30 FPS loop matching Xiaomi Watch S5 33ms Vela cadence
-    let rafId = 0;
     let lastTime = performance.now();
     let acc = 0;
     let hudTick = 0;
@@ -67,38 +123,52 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
       lastTime = now;
       acc += dt;
 
-      let stepped = false;
-      while (acc >= STEP) {
-        if (engine.state.mode === 'PLAYING') {
-          engine.update(STEP);
-          stepped = true;
-          hudTick += STEP;
+      if (engine && ctx) {
+        let stepped = false;
+        try {
+          while (acc >= STEP) {
+            if (engine.state.mode === 'PLAYING') {
+              engine.update(STEP);
+              stepped = true;
+              hudTick += STEP;
+            }
+            acc -= STEP;
+          }
+        } catch (updErr) {
+          reportError('update', updErr);
+          return;
         }
-        acc -= STEP;
-      }
 
-      if (stepped || engine.state.mode === 'TITLE' || engine.state.mode === 'MAP') {
-        const ctx = canvasRef.current?.getContext('2d');
-        if (ctx) renderGameFrame(ctx, engine.state);
-      }
+        if (stepped || engine.state.mode === 'TITLE' || engine.state.mode === 'MAP') {
+          try {
+            const res = engine.render(ctx);
+            if (res && !res.ok && res.error) {
+              reportError('render', res.error);
+              return;
+            }
+          } catch (renErr) {
+            reportError('render', renErr);
+            return;
+          }
+        }
 
-      if (hudTick >= 0.16) {
-        hudTick = 0;
-        const snap = engine.getUiSnapshot();
-        setUi(snap);
-        onHudChange(snap);
+        if (hudTick >= 0.16) {
+          hudTick = 0;
+          const snap = engine.getUiSnapshot();
+          setUi(snap);
+          onHudChange(snap);
+        }
       }
 
       rafId = requestAnimationFrame(frame);
     };
 
-    const initCtx = canvasRef.current?.getContext('2d');
-    if (initCtx) renderGameFrame(initCtx, engine.state);
     rafId = requestAnimationFrame(frame);
 
     // Optional desktop keyboard shortcuts alongside full pointer/touch watch controls
     const pressed = new Set<string>();
     const syncKeys = () => {
+      if (!engine) return;
       let kx = 0;
       let ky = 0;
       if (pressed.has('ArrowLeft') || pressed.has('KeyA')) kx -= 1;
@@ -113,6 +183,7 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!engine) return;
       if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
@@ -151,7 +222,7 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [onHudChange]);
+  }, [onHudChange, retryTick]);
 
   const mapPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -164,21 +235,33 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const pt = mapPointer(e);
-    engineRef.current?.handleTouchStart(pt.x, pt.y);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const pt = mapPointer(e);
+      engineRef.current?.handleTouchStart(pt.x, pt.y);
+    } catch (err) {
+      setRuntimeError(`touchStart: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const pt = mapPointer(e);
-    engineRef.current?.handleTouchMove(pt.x, pt.y);
+    try {
+      const pt = mapPointer(e);
+      engineRef.current?.handleTouchMove(pt.x, pt.y);
+    } catch (err) {
+      setRuntimeError(`touchMove: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      engineRef.current?.handleTouchEnd();
+    } catch (err) {
+      setRuntimeError(`touchEnd: ${err instanceof Error ? err.message : String(err)}`);
     }
-    engineRef.current?.handleTouchEnd();
   };
 
   const handleToggleSound = () => {
@@ -236,7 +319,7 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
           </svg>
 
           {/* 466x466 Circular AMOLED Display + Authentic Vela Touch Overlays */}
-          <div className="watch-screen-rim relative overflow-hidden rounded-full bg-black w-[min(84vw,466px)] h-[min(84vw,466px)]">
+          <div className="watch-screen-rim relative overflow-hidden rounded-full bg-[#12263a] w-[min(84vw,466px)] h-[min(84vw,466px)]">
             <canvas
               ref={canvasRef}
               width={SCREEN_SIZE}
@@ -249,8 +332,8 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
               aria-label="Vela Vice 466 by 466 circular Xiaomi Watch S5 game canvas"
             />
 
-            {/* Full-Screen Map Controls Overlay (matches Vela index.ux 1:1) */}
-            {mode === 'MAP' && (
+            {/* Full-Screen Map Controls Overlay */}
+            {mode === 'MAP' && !runtimeError && (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-end pb-7">
                 {saveToast && (
                   <span className="mb-1.5 font-mono text-xs font-bold text-emerald-400">{saveToast}</span>
@@ -281,16 +364,17 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
               </div>
             )}
 
-            {/* Interactive Weapon Shop Overlay (Ammu-Shop) */}
-            {mode === 'SHOP' && ui && (
+            {/* Interactive Weapon Shop Overlay */}
+            {mode === 'SHOP' && ui && !runtimeError && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090D14]/95 px-12 py-11">
                 <p className="font-display text-2xl font-bold tracking-wide text-amber-400">AMMU-SHOP</p>
                 <p className="font-mono text-sm font-bold text-emerald-400 tabular-nums">${ui.cash.toLocaleString()}</p>
 
                 <div className="my-2.5 flex w-full max-w-[332px] flex-1 flex-col gap-1.5 overflow-y-auto pr-1">
-                  {TYPED_SHOP_ITEMS.map((item) => {
-                    const owned = item.type === 'WEAPON' && ui.ownedWeapons.includes(item.id);
-                    const equipped = item.type === 'WEAPON' && ui.equippedWeapon === item.id;
+                  {(ui.shopItems && ui.shopItems.length > 0 ? ui.shopItems : TYPED_SHOP_ITEMS).map((item) => {
+                    const permList = ui.boughtWeapons || ui.ownedWeapons;
+                    const bought = item.type === 'WEAPON' && permList.includes(item.id);
+                    const equipped = item.type === 'WEAPON' && bought && ui.equippedWeapon === item.id;
                     return (
                       <button
                         key={item.id}
@@ -304,10 +388,10 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
                         </div>
                         <span
                           className={`font-mono text-xs font-bold whitespace-nowrap shrink-0 tabular-nums ${
-                            equipped ? 'text-emerald-400' : owned ? 'text-sky-400' : 'text-amber-400'
+                            equipped ? 'text-emerald-400' : bought ? 'text-sky-400' : 'text-amber-400'
                           }`}
                         >
-                          {equipped ? 'EQUIP' : owned ? 'OWNED' : `$${item.price}`}
+                          {equipped ? 'EQUIP' : bought ? 'OWNED' : `$${item.price}`}
                         </span>
                       </button>
                     );
@@ -325,7 +409,7 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
             )}
 
             {/* Mission Briefing Overlay */}
-            {mode === 'BRIEFING' && ui?.pendingBriefing && (
+            {mode === 'BRIEFING' && ui?.pendingBriefing && !runtimeError && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090D14]/94 px-12 text-center">
                 <p className="font-display text-2xl font-bold text-amber-400">
                   M{ui.pendingBriefing.id}: {ui.pendingBriefing.title}
@@ -354,7 +438,7 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
             )}
 
             {/* Wasted / Busted Screen */}
-            {mode === 'GAME_OVER' && ui && (
+            {mode === 'GAME_OVER' && ui && !runtimeError && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#080A0E]/90 px-12 text-center">
                 <p
                   className={`font-display text-5xl font-bold tracking-tight ${
@@ -364,7 +448,9 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
                   {ui.endReason}
                 </p>
                 <p className="mt-2 text-xs text-slate-300">
-                  {ui.endReason === 'BUSTED' ? 'Released from VPD Precinct (-$100 bail)' : 'Respawn at City Hospital (-$100 fee)'}
+                  {ui.endReason === 'BUSTED'
+                    ? `Released from VPD Precinct (-$${ui.respawnFee ?? 80} bail)`
+                    : `Respawn at City Hospital (-$${ui.respawnFee ?? 60} fee)`}
                 </p>
                 <p className="mt-2 font-mono text-sm font-bold text-emerald-400 tabular-nums">
                   CASH ${ui.cash.toLocaleString()}
@@ -375,6 +461,21 @@ export const WatchSimulator: React.FC<WatchSimulatorProps> = ({ onHudChange }) =
                   className="mt-5 rounded-full bg-amber-500 px-8 py-3.5 font-display text-xl font-bold tracking-wide text-[#0B0D10] hover:bg-amber-400 cursor-pointer"
                 >
                   PLAY AGAIN
+                </button>
+              </div>
+            )}
+
+            {/* Visible Runtime Error Overlay (guarantees zero silent black screens) */}
+            {runtimeError && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#181014]/95 px-12 text-center">
+                <p className="font-display text-2xl font-bold text-red-400">VELA ENGINE ERROR</p>
+                <p className="mt-2 break-words font-mono text-xs text-red-200">{runtimeError}</p>
+                <button
+                  type="button"
+                  onClick={() => setRetryTick((n) => n + 1)}
+                  className="mt-5 rounded-full bg-amber-500 px-6 py-2 text-xs font-bold text-[#0B0D10] hover:bg-amber-400 cursor-pointer"
+                >
+                  RETRY
                 </button>
               </div>
             )}
